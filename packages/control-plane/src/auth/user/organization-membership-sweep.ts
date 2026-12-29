@@ -39,14 +39,20 @@ const MEMBERS_PAGE_SIZE = 100;
 const MAX_MEMBER_PAGES = 100;
 const GITHUB_TIMEOUT_MS = 10_000;
 
+/** Once a run's login lookups have taken this long, it starts no more and suspends nobody. */
+export const LOGIN_LOOKUP_DEADLINE_MS = 60_000;
+
 const membersPageSchema = z.array(z.object({ id: z.number() }));
 const accountSchema = z.object({ login: z.string() });
 
 /** Reads organization membership and account logins from GitHub. */
 export interface OrganizationDirectory {
   listMemberIds(organization: string): Promise<Set<string>>;
-  /** The account's current login, read through `organization`'s credentials. */
-  currentLogin(githubUserId: string, organization: string): Promise<string>;
+  /**
+   * The account's current login, read through `organization`'s credentials, or
+   * null when GitHub has no such account.
+   */
+  currentLogin(githubUserId: string, organization: string): Promise<string | null>;
 }
 
 export interface OrganizationLeaverPersistence {
@@ -70,6 +76,7 @@ export type OrganizationSweepSkip =
   | "directory_unavailable"
   | "policy_unavailable"
   | "organization_unavailable"
+  | "login_lookups_timed_out"
   | "too_many_leavers";
 
 export interface OrganizationSweepResult {
@@ -133,7 +140,7 @@ export class GitHubOrganizationDirectory implements OrganizationDirectory {
     throw new Error(`${organization} has more members than one sweep lists`);
   }
 
-  async currentLogin(githubUserId: string, organization: string): Promise<string> {
+  async currentLogin(githubUserId: string, organization: string): Promise<string | null> {
     const token = await this.tokenFor(organization);
     const response = await this.get(
       `https://api.github.com/user/${encodeURIComponent(githubUserId)}`,
@@ -141,6 +148,7 @@ export class GitHubOrganizationDirectory implements OrganizationDirectory {
     );
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 404) return null;
       throw new Error(
         `Reading GitHub account ${githubUserId} failed with status ${response.status}`
       );
@@ -164,6 +172,33 @@ export function admittedByEmail(
   if (rules.allowedEmails.includes(email)) return true;
   const domain = emailDomain(email);
   return domain !== null && rules.allowedEmailDomains.includes(domain);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The run's login lookups used up `LOGIN_LOOKUP_DEADLINE_MS`. */
+class LoginLookupDeadlineError extends Error {}
+
+/**
+ * Whether a username rule admits any of the user's live logins. A deleted
+ * account has no login, so it matches no rule. Throws when a lookup fails, or
+ * when `deadline` (epoch milliseconds) has passed before one starts.
+ */
+async function liveLoginAllowed(
+  user: SweepUser,
+  rules: AdmissionRules,
+  directory: OrganizationDirectory,
+  organization: string,
+  deadline: number
+): Promise<boolean> {
+  for (const id of user.githubUserIds) {
+    if (Date.now() >= deadline) throw new LoginLookupDeadlineError();
+    const login = await directory.currentLogin(id, organization);
+    if (login !== null && rules.allowedGitHubUsers.includes(login.toLowerCase())) return true;
+  }
+  return false;
 }
 
 /** Folds identity rows into one entry per user. */
@@ -209,7 +244,11 @@ export class OrganizationMembershipSweep {
     let policy: OrganizationSweepPolicy;
     try {
       policy = await this.policy();
-    } catch {
+    } catch (error) {
+      this.log.error("Organization membership sweep could not read the admission policy", {
+        event: "auth.organization_sweep_policy_failed",
+        error: errorMessage(error),
+      });
       return skip("policy_unavailable");
     }
     const { rules } = policy;
@@ -227,7 +266,7 @@ export class OrganizationMembershipSweep {
         this.log.error("Organization membership sweep could not list an organization", {
           event: "auth.organization_sweep_list_failed",
           organization,
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage(error),
         });
         return skip("organization_unavailable");
       }
@@ -243,15 +282,32 @@ export class OrganizationMembershipSweep {
     const admittedByLogin = new Set<SweepUser>();
     const usernameRules = rules.allowedGitHubUsers.length;
     if (usernameRules > 0 && outside.length <= MAX_LEAVERS_PER_RUN + usernameRules) {
+      const deadline = Date.now() + LOGIN_LOOKUP_DEADLINE_MS;
       for (const user of outside) {
-        const allowed = await this.liveLoginAllowed(user, rules, directory, organizations[0]!);
-        if (allowed === false) continue;
-        admittedByLogin.add(user);
-        if (allowed === null) {
+        try {
+          const allowed = await liveLoginAllowed(
+            user,
+            rules,
+            directory,
+            organizations[0]!,
+            deadline
+          );
+          if (allowed) admittedByLogin.add(user);
+        } catch (error) {
+          if (error instanceof LoginLookupDeadlineError) {
+            this.log.warn("Organization membership sweep ran out of time reading logins", {
+              event: "auth.organization_sweep_lookups_timed_out",
+              outside: outside.length,
+              deadline_ms: LOGIN_LOOKUP_DEADLINE_MS,
+            });
+            return skip("login_lookups_timed_out");
+          }
+          admittedByLogin.add(user);
           result.unverified += 1;
           this.log.warn("A leaver's login could not be read; not suspended", {
             event: "auth.organization_sweep_unverified",
             user_id: user.userId,
+            error: errorMessage(error),
           });
         }
       }
@@ -303,30 +359,12 @@ export class OrganizationMembershipSweep {
         this.log.warn("Organization membership sweep could not suspend a member", {
           event: "auth.organization_sweep_suspend_failed",
           user_id: leaver.userId,
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage(error),
         });
       }
     }
     this.report(result);
     return result;
-  }
-
-  /** True or false from GitHub's live logins; null when a lookup fails. */
-  private async liveLoginAllowed(
-    user: SweepUser,
-    rules: AdmissionRules,
-    directory: OrganizationDirectory,
-    organization: string
-  ): Promise<boolean | null> {
-    try {
-      for (const id of user.githubUserIds) {
-        const login = (await directory.currentLogin(id, organization)).toLowerCase();
-        if (rules.allowedGitHubUsers.includes(login)) return true;
-      }
-      return false;
-    } catch {
-      return null;
-    }
   }
 
   private report(result: OrganizationSweepResult): void {

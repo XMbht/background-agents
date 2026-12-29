@@ -3,6 +3,7 @@ import type { OrganizationSweepCandidate } from "../../db/organization-leaver-st
 import type { Logger } from "../../logger";
 import {
   GitHubOrganizationDirectory,
+  LOGIN_LOOKUP_DEADLINE_MS,
   OrganizationMembershipSweep,
   type OrganizationDirectory,
   type OrganizationLeaverPersistence,
@@ -15,7 +16,6 @@ function member(id: number, overrides: Partial<OrganizationSweepCandidate> = {})
   return {
     userId: `user-${id}`,
     githubUserId: String(id),
-    githubLogin: `login-${id}`,
     verifiedEmail: null,
     isOwner: false,
     ...overrides,
@@ -37,7 +37,7 @@ function policy(overrides: Partial<OrganizationSweepPolicy["rules"]> = {}, allow
 
 function directory(
   members: Record<string, number[]>,
-  logins: Record<string, string> = {}
+  logins: Record<string, string | null> = {}
 ): OrganizationDirectory {
   return {
     async listMemberIds(organization) {
@@ -47,7 +47,7 @@ function directory(
     },
     async currentLogin(githubUserId) {
       const login = logins[githubUserId];
-      if (!login) throw new Error("lookup failed");
+      if (login === undefined) throw new Error("lookup failed");
       return login;
     },
   };
@@ -106,7 +106,7 @@ describe("OrganizationMembershipSweep", () => {
   it("keeps a member another admission rule still admits", async () => {
     const all = [
       ...workspace().all.slice(0, 7),
-      member(8, { githubLogin: "Contractor" }),
+      member(8),
       member(9, { verifiedEmail: "pat@partner.example" }),
       member(10, { verifiedEmail: "sam@vendor.example" }),
     ];
@@ -142,13 +142,13 @@ describe("OrganizationMembershipSweep", () => {
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
   });
 
-  it("checks a username rule against the account's live login, not the stored one", async () => {
-    const all = workspace().all.map((m, i) => (i === 2 ? { ...m, githubLogin: null } : m));
+  it("checks a username rule against the account's live login", async () => {
+    const { all, stay } = workspace([3]);
     const persistence = store(all);
 
     const result = await new OrganizationMembershipSweep(
       policy({ allowedGitHubUsers: ["contractor"] }),
-      directory({ acme: [1, 2, 4, 5, 6, 7, 8, 9, 10] }, { "3": "Contractor" }),
+      directory({ acme: stay }, { "3": "Contractor" }),
       persistence,
       log
     ).run(5_000, "req-1");
@@ -157,42 +157,43 @@ describe("OrganizationMembershipSweep", () => {
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
   });
 
-  it("suspends a leaver whose stored login is allowed but who has since renamed", async () => {
-    const all = workspace().all.map((m, i) => (i === 2 ? { ...m, githubLogin: "Contractor" } : m));
+  it.each([
+    ["live login matches no username rule", "someone-new"],
+    ["GitHub account was deleted", null],
+  ])("suspends a leaver whose %s", async (_, login) => {
+    const { all, stay } = workspace([3]);
     const persistence = store(all);
 
     const result = await new OrganizationMembershipSweep(
       policy({ allowedGitHubUsers: ["contractor"] }),
-      directory({ acme: [1, 2, 4, 5, 6, 7, 8, 9, 10] }, { "3": "someone-new" }),
+      directory({ acme: stay }, { "3": login }),
       persistence,
       log
     ).run(5_000, "req-1");
 
-    expect(result).toMatchObject({ candidates: 10, leavers: 1, suspended: 1 });
+    expect(result).toMatchObject({ candidates: 10, leavers: 1, suspended: 1, unverified: 0 });
     expect(persistence.suspendLeaver).toHaveBeenCalledWith(
       expect.objectContaining({ targetUserId: "user-3" })
     );
   });
 
-  it("reports a stored-login match it cannot confirm live as unverified", async () => {
-    const all = workspace().all.map((m, i) => (i === 2 ? { ...m, githubLogin: "Contractor" } : m));
-    const persistence = store(all);
+  it("checks a user's other linked accounts when one was deleted", async () => {
+    const { all, stay } = workspace([3]);
+    const persistence = store([...all, member(99, { userId: "user-3" })]);
 
     const result = await new OrganizationMembershipSweep(
       policy({ allowedGitHubUsers: ["contractor"] }),
-      directory({ acme: [1, 2, 4, 5, 6, 7, 8, 9, 10] }),
+      directory({ acme: stay }, { "3": null, "99": "Contractor" }),
       persistence,
       log
     ).run(5_000, "req-1");
 
-    expect(result).toMatchObject({ leavers: 0, suspended: 0, unverified: 1 });
+    expect(result).toMatchObject({ leavers: 0, suspended: 0, unverified: 0 });
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
   });
 
   it("does not let username-admitted outsiders push a real leaver over the limit", async () => {
-    const all = workspace().all.map((m, i) =>
-      i === 2 || i === 3 ? { ...m, githubLogin: null } : m
-    );
+    const { all } = workspace();
     const persistence = store(all);
 
     const result = await new OrganizationMembershipSweep(
@@ -222,7 +223,42 @@ describe("OrganizationMembershipSweep", () => {
       log
     ).run(5_000, "req-1");
 
-    expect(result).toMatchObject({ suspended: 0, unverified: 1 });
+    expect(result).toMatchObject({ leavers: 0, suspended: 0, unverified: 1 });
+    expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        event: "auth.organization_sweep_unverified",
+        user_id: "user-3",
+        error: "lookup failed",
+      })
+    );
+  });
+
+  it("stops and suspends nobody when the login lookups run past their deadline", async () => {
+    const { all, stay } = workspace([3, 4, 5]);
+    const persistence = store(all);
+    let clock = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const currentLogin = vi.fn(async () => {
+      clock += LOGIN_LOOKUP_DEADLINE_MS / 2;
+      return "someone-else";
+    });
+
+    try {
+      const result = await new OrganizationMembershipSweep(
+        policy({ allowedGitHubUsers: ["contractor"] }),
+        { ...directory({ acme: stay }), currentLogin },
+        persistence,
+        log
+      ).run(5_000, "req-1");
+
+      expect(result).toMatchObject({ skipped: "login_lookups_timed_out", suspended: 0 });
+      expect(currentLogin).toHaveBeenCalledTimes(2);
+      expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("leaves a leaver alone when an email rule might admit an unstored address", async () => {
@@ -307,6 +343,23 @@ describe("OrganizationMembershipSweep", () => {
 
     expect(result.skipped).toBe(reason);
     expect(persistence.suspendLeaver).not.toHaveBeenCalled();
+  });
+
+  it("logs why the policy could not be read", async () => {
+    await new OrganizationMembershipSweep(
+      async () => Promise.reject(new Error("policy row is invalid")),
+      directory({ acme: [] }),
+      store([]),
+      log
+    ).run(5_000, "req-1");
+
+    expect(log.error).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        event: "auth.organization_sweep_policy_failed",
+        error: "policy row is invalid",
+      })
+    );
   });
 
   it("suspends nobody when the GitHub App is not configured", async () => {
@@ -413,5 +466,16 @@ describe("GitHubOrganizationDirectory", () => {
 
     expect(login).toBe("Renamed");
     expect(String(fetcher.mock.calls[0]![0])).toBe("https://api.github.com/user/42");
+  });
+
+  it("reads a deleted account as null, and any other refusal as an error", async () => {
+    const answering = (status: number) =>
+      new GitHubOrganizationDirectory(
+        async (org) => `tok-${org}`,
+        vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status }))
+      );
+
+    expect(await answering(404).currentLogin("42", "acme")).toBeNull();
+    await expect(answering(403).currentLogin("42", "acme")).rejects.toThrow(/403/);
   });
 });

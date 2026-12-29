@@ -10,7 +10,6 @@ export const ORGANIZATION_SWEEP_SERVICE = "github-organization-sweep";
 const candidateRowSchema = z.object({
   user_id: z.string(),
   github_user_id: z.string(),
-  github_login: z.string().nullable(),
   email: z.string().nullable(),
   email_verified: z.union([z.number(), z.boolean()]).nullable(),
   is_owner: z.union([z.number(), z.boolean()]),
@@ -21,7 +20,6 @@ export interface OrganizationSweepCandidate {
   userId: string;
   /** GitHub's numeric account id, which survives a login rename. */
   githubUserId: string;
-  githubLogin: string | null;
   /** Only a verified address, since only a verified one can satisfy an email rule. */
   verifiedEmail: string | null;
   isOwner: boolean;
@@ -41,7 +39,7 @@ export class OrganizationLeaverStore {
     const { results } = await this.db
       .prepare(
         `SELECT u.id AS user_id, ui.provider_user_id AS github_user_id,
-                ui.provider_login AS github_login, u.email, u.email_verified,
+                u.email, u.email_verified,
                 EXISTS (
                   SELECT 1 FROM user_role_assignments ura
                   WHERE ura.user_id = u.id AND ura.role_id = ?
@@ -59,7 +57,6 @@ export class OrganizationLeaverStore {
       return {
         userId: row.user_id,
         githubUserId: row.github_user_id,
-        githubLogin: row.github_login,
         verifiedEmail: row.email && Boolean(row.email_verified) ? row.email : null,
         isOwner: Boolean(row.is_owner),
       };
