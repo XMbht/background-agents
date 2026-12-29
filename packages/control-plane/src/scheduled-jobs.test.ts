@@ -23,6 +23,7 @@ import {
   SessionDraftExpiryClient,
 } from "./session/abandoned-draft-sweep";
 import type { SessionRuntimeClient } from "./session/runtime-client";
+import { STOPPED_SANDBOX_SWEEP_CRON } from "./session/stopped-sandbox-sweep";
 import {
   SCHEDULED_JOBS,
   SCHEDULER_TICK_CRON,
@@ -113,6 +114,7 @@ describe("SCHEDULED_JOBS", () => {
         IMAGE_BUILD_SCHEDULER_CRON,
         ABANDONED_DRAFT_SWEEP_CRON,
         ORGANIZATION_MEMBERSHIP_SWEEP_CRON,
+        STOPPED_SANDBOX_SWEEP_CRON,
       ].sort()
     );
     expect([...deployedCronTriggers()].sort()).toEqual([...crons].sort());
@@ -165,5 +167,38 @@ describe("SCHEDULED_JOBS", () => {
     expect(store).toBeInstanceOf(OrganizationLeaverStore);
     expect(log).toBe(deps.log);
     expect(organizationSweepRun).toHaveBeenCalledWith(9_000, "request-1");
+  });
+
+  it("skips the stopped-sandbox sweep on a provider that expires its own", async () => {
+    const deps = fakeDeps();
+    const fetch = vi.fn();
+
+    await findScheduledJob(STOPPED_SANDBOX_SWEEP_CRON)!.run(
+      { ...deps, sessions: { fetch } },
+      1_000
+    );
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(deps.log.info).not.toHaveBeenCalled();
+    expect(deps.log.error).not.toHaveBeenCalled();
+  });
+
+  it("sweeps the EC2 deployment's stopped sandboxes", async () => {
+    const deps = fakeDeps();
+    const listStoppedInstances = vi.fn(async () => []);
+
+    await findScheduledJob(STOPPED_SANDBOX_SWEEP_CRON)!.run(
+      {
+        ...deps,
+        env: {
+          SANDBOX_PROVIDER: "ec2",
+          DEPLOYMENT_NAME: "test",
+          EC2_SANDBOXES: { listStoppedInstances },
+        } as unknown as Env,
+      },
+      1_000
+    );
+
+    expect(listStoppedInstances).toHaveBeenCalledOnce();
   });
 });

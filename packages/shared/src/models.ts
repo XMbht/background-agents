@@ -89,6 +89,15 @@ export const MODEL_CATALOG = [
       {
         id: "anthropic/claude-sonnet-5-5",
         name: "Claude Sonnet 5.5",
+        description: "Fast and intelligent",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "anthropic/claude-sonnet-5-6",
+        name: "Claude Sonnet 5.6",
         description: "Latest Sonnet, fast and intelligent",
         default: true,
         reasoning: {
@@ -132,6 +141,15 @@ export const MODEL_CATALOG = [
       {
         id: "anthropic/claude-opus-5-5",
         name: "Claude Opus 5.5",
+        description: "Long-running agentic coding",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "anthropic/claude-opus-5-6",
+        name: "Claude Opus 5.6",
         description: "Latest Opus, long-running agentic coding",
         reasoning: {
           efforts: ["low", "medium", "high", "xhigh", "max"],
@@ -318,7 +336,22 @@ export const MODEL_CATALOG = [
         description: "Moonshot AI",
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
+      {
+        id: "opencode/kimi-k3.1-pro-fast",
+        name: "Kimi K3.1 Pro Fast",
+        description: "Moonshot AI",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
       { id: "opencode/minimax-m3", name: "MiniMax M3", description: "MiniMax" },
+      {
+        id: "opencode/minimax-m3.1-flash",
+        name: "MiniMax M3.1 Flash",
+        description: "MiniMax",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: undefined,
+        },
+      },
       {
         id: "opencode/qwen3.8-max",
         name: "Qwen3.8 Max",
@@ -344,6 +377,12 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
       {
+        id: "opencode/glm-5.3-fast",
+        name: "GLM 5.3 Fast",
+        description: "Z.ai",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
         id: "opencode/glm-5.3-flash",
         name: "GLM 5.3 Flash",
         description: "Z.ai",
@@ -352,6 +391,12 @@ export const MODEL_CATALOG = [
       {
         id: "opencode/deepseek-v4.1-flash",
         name: "DeepSeek V4.1 Flash",
+        description: "DeepSeek",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode/deepseek-v4.1-flash-fast",
+        name: "DeepSeek V4.1 Flash Fast",
         description: "DeepSeek",
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
@@ -415,6 +460,17 @@ export const MODEL_CATALOG = [
         description: "Amazon",
         reasoning: { efforts: ["low", "medium", "high", "xhigh", "max"], default: undefined },
       },
+      {
+        id: "opencode/hy4",
+        name: "Hy4",
+        description: "Tencent Hunyuan",
+        reasoning: { efforts: ["none", "high"], default: undefined },
+      },
+      {
+        id: "opencode/nemotron-3.5-super-vl",
+        name: "Nemotron 3.5 Super VL",
+        description: "NVIDIA",
+      },
     ],
   },
   {
@@ -464,6 +520,12 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
       {
+        id: "opencode-go/glm-5.3-fast",
+        name: "GLM 5.3 Fast",
+        description: "Z.ai",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
         id: "opencode-go/glm-5.3-flash",
         name: "GLM 5.3 Flash",
         description: "Z.ai",
@@ -476,8 +538,20 @@ export const MODEL_CATALOG = [
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
       {
+        id: "opencode-go/kimi-k3.2-flash",
+        name: "Kimi K3.2 Flash",
+        description: "Moonshot AI",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
         id: "opencode-go/kimi-k3.1-pro",
         name: "Kimi K3.1 Pro",
+        description: "Moonshot AI",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode-go/kimi-k3.1-pro-fast",
+        name: "Kimi K3.1 Pro Fast",
         description: "Moonshot AI",
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
@@ -491,6 +565,12 @@ export const MODEL_CATALOG = [
       {
         id: "opencode-go/deepseek-v4.1-flash",
         name: "DeepSeek V4.1 Flash",
+        description: "DeepSeek",
+        reasoning: { efforts: ["low", "high", "max"], default: undefined },
+      },
+      {
+        id: "opencode-go/deepseek-v4.1-flash-fast",
+        name: "DeepSeek V4.1 Flash Fast",
         description: "DeepSeek",
         reasoning: { efforts: ["low", "high", "max"], default: undefined },
       },
@@ -521,18 +601,6 @@ export const MODEL_CATALOG = [
         },
       },
       { id: "opencode-go/minimax-m3", name: "MiniMax M3", description: "MiniMax" },
-      {
-        id: "opencode-go/muse-spark-1.3-contributor",
-        name: "Muse Spark 1.3 Contributor",
-        description: "Multimodal contributor tier",
-        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: undefined },
-      },
-      {
-        id: "opencode-go/muse-spark-1.2-contributor",
-        name: "Muse Spark 1.2 Contributor",
-        description: "Multimodal contributor tier",
-        reasoning: { efforts: ["low", "medium", "high", "xhigh"], default: undefined },
-      },
       {
         id: "opencode-go/qwen4-max",
         name: "Qwen4 Max",
@@ -606,6 +674,11 @@ export const MODEL_CATALOG = [
     enabledByDefault: false,
     models: [
       {
+        id: "kimi-code-plan-global/k3.2-flash",
+        name: "Kimi K3.2 Flash",
+        description: "Kimi Coding Plan",
+      },
+      {
         id: "kimi-code-plan-global/k3.1-pro",
         name: "Kimi K3.1 Pro",
         description: "Kimi Coding Plan",
@@ -672,9 +745,27 @@ export const MODEL_CATALOG = [
         },
       },
       {
+        id: "google-vertex/claude-sonnet-5-6@default",
+        name: "Claude Sonnet 5.6",
+        description: "Latest Sonnet, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
         id: "google-vertex/claude-opus-5-5@default",
         name: "Claude Opus 5.5",
         description: "Long-running agentic coding, on Google Vertex AI",
+        reasoning: {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          default: "high",
+        },
+      },
+      {
+        id: "google-vertex/claude-opus-5-6@default",
+        name: "Claude Opus 5.6",
+        description: "Latest Opus, on Google Vertex AI",
         reasoning: {
           efforts: ["low", "medium", "high", "xhigh", "max"],
           default: "high",

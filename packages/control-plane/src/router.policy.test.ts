@@ -1019,7 +1019,7 @@ describe("route principal policy", () => {
 });
 
 describe("personal access token reach", () => {
-  it("admits tokens on exactly the routes the MCP server's tools use", () => {
+  it("admits tokens on exactly the routes that opt in", () => {
     // Adding a route here widens what every personal access token can reach. Each one must be
     // gated by permissions a grant can narrow, which admit() enforces when the app is built.
     expect(
@@ -1045,11 +1045,13 @@ describe("personal access token reach", () => {
         "GET /sessions/:id/diff",
         "GET /sessions/:id/diff/:revisionId/files/:fileId",
         "GET /sessions/:id/events",
+        "GET /sessions/:id/media/:artifactId",
         "GET /sessions/:id/messages",
         "GET /skills",
         "GET /skills/:id",
         "POST /automations",
         "POST /automations/:id/trigger",
+        "PUT /automations/:id",
         "PATCH /sessions/:id/title",
         "POST /sessions",
         "POST /sessions/:id/archive",
@@ -1091,8 +1093,9 @@ describe("personal access token reach", () => {
 
   it("keeps destructive and administrative neighbours of opted-in routes closed to tokens", () => {
     for (const [method, path] of [
-      ["PUT", "/automations/auto-1"],
+      ["PATCH", "/automations/auto-1"],
       ["DELETE", "/automations/auto-1"],
+      ["POST", "/automations/auto-1/regenerate-key"],
       ["POST", "/automations/auto-1/pause"],
       ["POST", "/automations/auto-1/resume"],
       ["POST", "/skills/import/bulk"],
@@ -1105,6 +1108,7 @@ describe("personal access token reach", () => {
       ["POST", "/integration-settings/github/app-configuration/check"],
       ["POST", "/sessions/session-1/pr"],
       ["POST", "/sessions/session-1/attachments"],
+      ["POST", "/sessions/session-1/media"],
       ["POST", "/sessions/session-1/ws-token"],
       ["POST", "/sessions/session-1/children"],
       ["POST", "/sessions/session-1/children/child-1/prompt"],
