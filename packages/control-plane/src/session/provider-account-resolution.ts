@@ -46,6 +46,8 @@ export interface ProviderAccountResolutionInput {
   harness: HarnessId;
   /** The user the session belongs to, whose own connections it may use. */
   userId?: ConnectionOwner;
+  /** The providers to resolve; defaults to every subscription provider. */
+  providers?: readonly SubscriptionProviderId[];
 }
 
 /**
@@ -153,7 +155,9 @@ export async function resolveProviderAccountSelections(
     stores.apiKeys
   );
   const resolved = await Promise.all(
-    SUBSCRIPTION_PROVIDER_IDS.map((provider) => resolveProvider(provider, input, stores, policy))
+    (input.providers ?? SUBSCRIPTION_PROVIDER_IDS).map((provider) =>
+      resolveProvider(provider, input, stores, policy)
+    )
   );
   return resolved.filter((auth) => !isNoOpProviderAuth(auth, input));
 }

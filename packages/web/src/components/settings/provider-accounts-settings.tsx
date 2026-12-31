@@ -22,6 +22,7 @@ import {
 } from "@open-inspect/shared/types/provider-accounts";
 import {
   archiveProviderAccount,
+  removeProviderAccountDefault,
   connectProviderAccount,
   reconnectProviderAccount,
   renameProviderAccount,
@@ -56,7 +57,10 @@ import {
 import { getHarnessesForProviderAuth, getHarnessLabel } from "@open-inspect/shared/harnesses";
 import { formatRelativeTime } from "@/lib/time";
 import { Button } from "@/components/ui/button";
-import { UserProvidersPolicy } from "@/components/settings/user-providers-policy";
+import {
+  UserProvidersPolicy,
+  UserProvidersSettingError,
+} from "@/components/settings/user-providers-policy";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -361,7 +365,12 @@ export function ProviderAccountsSettings() {
   const scope = useConnectionScope();
   const personal = scope === "personal";
   const { hasPermission } = useCurrentUserAuthorization();
-  const { userProvidersEnabled, loading: settingsLoading } = useModelProviderSettings();
+  const {
+    userProvidersEnabled,
+    loading: settingsLoading,
+    error: settingsError,
+    refresh: refreshSettings,
+  } = useModelProviderSettings();
   // The user's own connections can always be removed, but added and changed only while the
   // workspace allows them.
   const canManage = personal
@@ -940,6 +949,8 @@ export function ProviderAccountsSettings() {
   if (error || statusesError) {
     return <ErrorBanner role="alert">Failed to load model providers.</ErrorBanner>;
   }
+  const confirmingDefault =
+    personal && defaults.some((item) => item.providerAccountId === confirm?.account.id);
   const apiKeyDialogProvider = apiKeyDialog ? getModelProvider(apiKeyDialog.provider) : undefined;
   const apiKeyDialogKey =
     apiKeyDialog?.keyId === undefined
@@ -977,6 +988,10 @@ export function ProviderAccountsSettings() {
         </p>
       )}
 
+      {personal && userProvidersEnabled === undefined && settingsError && (
+        <UserProvidersSettingError onRetry={() => void refreshSettings()} />
+      )}
+
       {!personal && <UserProvidersPolicy />}
 
       {canMigrate && statuses.length > 0 && !statuses.some(isProviderConnected) && (
@@ -1002,7 +1017,13 @@ export function ProviderAccountsSettings() {
         <div className="space-y-4">
           {statuses
             // With nothing to add, only providers with something to remove are worth a card.
-            .filter((status) => canManage || !personal || isProviderConnected(status))
+            .filter(
+              (status) =>
+                canManage ||
+                !personal ||
+                accounts.some((account) => account.provider === status.id) ||
+                !!status.apiKey?.keys?.length
+            )
             .map((status) => renderProviderCard(status))}
         </div>
       )}
@@ -1111,7 +1132,11 @@ export function ProviderAccountsSettings() {
                   ? ""
                   : "Running sessions may retain issued access until it expires."}{" "}
               {personal
-                ? "A default account must be replaced as the default first."
+                ? confirm?.action === "archive"
+                  ? confirmingDefault
+                    ? "It stops being your default first, so your new sessions use your default API key or the workspace's connection."
+                    : ""
+                  : "A default account must be replaced as the default first."
                 : "Defaults and pinned automations can cause a conflict and must be updated first."}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -1123,10 +1148,17 @@ export function ProviderAccountsSettings() {
                 event.preventDefault();
                 if (confirm)
                   void run(
-                    () =>
-                      confirm.action === "archive"
-                        ? archiveProviderAccount(confirm.account.id, scope)
-                        : runProviderAccountAction(confirm.account.id, "disable", scope),
+                    async () => {
+                      if (confirm.action !== "archive") {
+                        return runProviderAccountAction(confirm.account.id, "disable", scope);
+                      }
+                      // A default account cannot be archived. A user's own may have nothing to
+                      // replace it with, or no way to choose one, so it is cleared here.
+                      if (confirmingDefault) {
+                        await removeProviderAccountDefault(confirm.account.provider, scope);
+                      }
+                      return archiveProviderAccount(confirm.account.id, scope);
+                    },
                     confirm.action === "archive" ? "Account archived" : "Account disabled"
                   );
               }}

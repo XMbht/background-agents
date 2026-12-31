@@ -5,6 +5,7 @@ import {
 } from "../harness-admission";
 import { getProviderConnections } from "../model-providers/connection-status";
 import { inheritProviderAuth } from "../model-provider-accounts/inherited-provider-auth";
+import { ProviderAccountSelectionPolicyError } from "../model-provider-accounts/selection-policy";
 import { checkHarnessCompatibility } from "@open-inspect/shared/harnesses";
 import { parseBody } from "./body";
 import { Hono } from "hono";
@@ -257,12 +258,15 @@ export async function handleSpawnChild(
 
   let providerAuth;
   try {
-    providerAuth = await inheritProviderAuth(
-      ctx.db,
-      await sessionStore.getProviderAuth(parentId),
-      childOwnerUserId
-    );
+    providerAuth = await inheritProviderAuth(ctx.db, await sessionStore.getProviderAuth(parentId), {
+      parentSessionId: parentId,
+      userId: childOwnerUserId,
+      harness,
+    });
   } catch (cause) {
+    if (cause instanceof ProviderAccountSelectionPolicyError) {
+      return error(cause.message, cause.status);
+    }
     logger.error("Failed to load parent provider auth", {
       event: "session.spawn_child_provider_auth_failed",
       parent_id: parentId,
@@ -350,10 +354,7 @@ export async function handleSpawnChild(
       promptAuthorUserId: promptAccountUserId,
       estimatedTokens: inheritedEstimatedTokens,
     },
-    providerAuth: providerAuth.map((auth) => ({
-      ...auth,
-      inheritedFromSessionId: parentId,
-    })),
+    providerAuth,
   };
 
   const admissionLease = await sessionStore.acquireChildAdmissionLease(

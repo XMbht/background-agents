@@ -180,7 +180,7 @@ export default function Home() {
   const sessionAttachments = useSessionAttachments();
   const models = useEnabledModels();
   // Credentials are unknown (nothing is hidden) until both the statuses and accounts have loaded.
-  const credentialsKnown = !providerAccounts.loading;
+  const credentialsKnown = !providerAccounts.loading && providerAccounts.pinsVerifiable;
   const availableHarnesses = credentialsKnown
     ? harnessesWithCredentials(modelProviders, providerAccounts.accounts)
     : undefined;

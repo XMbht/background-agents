@@ -26,6 +26,7 @@ export function useModelProviderSettings({ enabled = true }: { enabled?: boolean
     userProvidersEnabled: data?.userProvidersEnabled,
     loading: isLoading,
     error,
+    refresh: async () => mutate(),
     async setUserProvidersEnabled(userProvidersEnabled: boolean) {
       const saved = await readSettings(
         await browserApiFetch(SETTINGS_KEY, {

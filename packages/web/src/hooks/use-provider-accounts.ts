@@ -3,7 +3,7 @@ import { z, type ZodType } from "zod";
 import { useConnectionScope } from "@/hooks/use-connection-scope";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { browserApiFetch, type BrowserApiPath } from "@/lib/browser-api-fetch";
-import { scopedApiPath, type ConnectionScope } from "@/lib/connection-scope";
+import { scopedApiPath, scopedResourceKey, type ConnectionScope } from "@/lib/connection-scope";
 import type { ModelProviderId } from "@open-inspect/shared/model-providers";
 import {
   modelProviderAccountDefaultsResponseSchema,
@@ -99,16 +99,31 @@ async function requestProviderResourceWithoutContent(
 export function useProviderAccounts(options: { scope?: ConnectionScope; enabled?: boolean } = {}) {
   const contextScope = useConnectionScope();
   const scope = options.scope ?? contextScope;
-  const { hasPermission } = useCurrentUserAuthorization();
+  const {
+    authorization,
+    loading: authorizationLoading,
+    hasPermission,
+  } = useCurrentUserAuthorization();
   // Everyone may read their own connections.
   const canRead =
     (options.enabled ?? true) && (scope === "personal" || hasPermission("provider_accounts.read"));
-  const accounts = useSWR(canRead ? scopedApiPath(ACCOUNTS_KEY, scope) : null, async (path) => {
-    return (await requestProviderResource(path, modelProviderAccountsResponseSchema)).accounts;
+  const accountsKey = scopedResourceKey(ACCOUNTS_KEY, scope, authorization?.userId);
+  const defaultsKey = scopedResourceKey(DEFAULTS_KEY, scope, authorization?.userId);
+  const accounts = useSWR(canRead ? accountsKey : null, async () => {
+    return (
+      await requestProviderResource(
+        scopedApiPath(ACCOUNTS_KEY, scope),
+        modelProviderAccountsResponseSchema
+      )
+    ).accounts;
   });
-  const defaults = useSWR(canRead ? scopedApiPath(DEFAULTS_KEY, scope) : null, async (path) => {
-    return (await requestProviderResource(path, modelProviderAccountDefaultsResponseSchema))
-      .defaults;
+  const defaults = useSWR(canRead ? defaultsKey : null, async () => {
+    return (
+      await requestProviderResource(
+        scopedApiPath(DEFAULTS_KEY, scope),
+        modelProviderAccountDefaultsResponseSchema
+      )
+    ).defaults;
   });
 
   return {
@@ -122,7 +137,10 @@ export function useProviderAccounts(options: { scope?: ConnectionScope; enabled?
     defaultsKnown: defaults.data !== undefined,
     /** False until the accounts have been read, like `defaultsKnown`. */
     accountsKnown: accounts.data !== undefined,
-    loading: accounts.isLoading || defaults.isLoading,
+    loading:
+      (canRead && scope === "personal" && !!authorizationLoading) ||
+      accounts.isLoading ||
+      defaults.isLoading,
     error: accounts.error ?? defaults.error,
     refresh: async () => Promise.all([accounts.mutate(), defaults.mutate()]),
   };
@@ -318,4 +336,17 @@ export async function setProviderDefaultApiKey(
       { method: "PUT", body: { keyId } }
     )
   ).default;
+}
+
+/**
+ * Clears the provider's default connection. The default API key, when there is one, becomes the
+ * default in its place.
+ */
+export async function removeProviderAccountDefault(
+  provider: ModelProviderId,
+  scope: ConnectionScope = "workspace"
+) {
+  await requestProviderResourceWithoutContent(scopedApiPath(`${DEFAULTS_KEY}/${provider}`, scope), {
+    method: "DELETE",
+  });
 }

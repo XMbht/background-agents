@@ -2,17 +2,37 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { Switch } from "@/components/ui/switch";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { useModelProviderSettings } from "@/hooks/use-model-provider-settings";
 
+export function UserProvidersSettingError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <ErrorBanner role="alert" className="flex items-center justify-between gap-3">
+      <span>Failed to check whether members may connect their own providers.</span>
+      <Button size="xs" variant="subtle" onClick={onRetry}>
+        Retry
+      </Button>
+    </ErrorBanner>
+  );
+}
+
 /** The workspace's choice of whether members may connect their own model providers. */
 export function UserProvidersPolicy() {
   const { hasPermission } = useCurrentUserAuthorization();
-  const { userProvidersEnabled, setUserProvidersEnabled } = useModelProviderSettings();
+  const { userProvidersEnabled, setUserProvidersEnabled, error, refresh } =
+    useModelProviderSettings();
   const [saving, setSaving] = useState(false);
 
-  if (userProvidersEnabled === undefined) return null;
+  if (userProvidersEnabled === undefined) {
+    return error ? (
+      <UserProvidersSettingError onRetry={() => void refresh()} />
+    ) : (
+      <p className="text-sm text-muted-foreground">Loading the personal providers setting...</p>
+    );
+  }
 
   async function save(enabled: boolean) {
     setSaving(true);

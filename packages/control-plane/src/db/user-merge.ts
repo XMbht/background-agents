@@ -149,6 +149,8 @@ export const USER_MERGE_COUNT_KEYS = [
   "providerAccountDefaultsCreatedRepointed",
   "providerAccountDefaultsUpdatedRepointed",
   "personalProviderDefaultsDeduped",
+  "personalProviderDefaultsRebound",
+  "personalProviderSessionsRebound",
   "personalProviderAccountsDeduped",
   "personalProviderAccountsRepointed",
   "personalProviderDefaultsRepointed",
@@ -291,15 +293,31 @@ function mergeUserSetting(options: {
   ];
 }
 
-/** A loser's personal account that connects an identity the survivor has already connected. */
-const DUPLICATE_PERSONAL_ACCOUNT = `loser_account.owner_user_id = ?
-  AND loser_account.archived_at IS NULL AND EXISTS (
-    SELECT 1 FROM model_provider_accounts AS survivor_account
-    WHERE survivor_account.owner_user_id = ?
-      AND survivor_account.provider = loser_account.provider
-      AND survivor_account.external_account_id = loser_account.external_account_id
-      AND survivor_account.archived_at IS NULL
-  )`;
+/**
+ * Pairs of personal accounts, one per user, that connect the same identity. One of each pair is
+ * retired: the merged-in user's, unless only theirs is active.
+ */
+const DUPLICATE_PERSONAL_ACCOUNTS = `model_provider_accounts AS retired
+  JOIN model_provider_accounts AS kept
+    ON kept.provider = retired.provider AND kept.external_account_id = retired.external_account_id
+  WHERE retired.archived_at IS NULL AND kept.archived_at IS NULL AND (
+    (retired.owner_user_id = ? AND kept.owner_user_id = ?
+      AND (kept.status = 'active' OR retired.status <> 'active'))
+    OR (retired.owner_user_id = ? AND kept.owner_user_id = ?
+      AND kept.status = 'active' AND retired.status <> 'active'))`;
+
+const duplicateValues = (survivorId: string, loserId: string) => [
+  loserId,
+  survivorId,
+  survivorId,
+  loserId,
+];
+
+const RETIRED_ACCOUNT_IDS = `SELECT retired.id FROM ${DUPLICATE_PERSONAL_ACCOUNTS}`;
+
+/** The account that takes over from the retired one `column` names. */
+const keptAccountId = (column: string) =>
+  `(SELECT kept.id FROM ${DUPLICATE_PERSONAL_ACCOUNTS} AND retired.id = ${column})`;
 
 /** A loser's default the survivor's replaces, or one naming an account about to be archived. */
 const DROPPED_PERSONAL_DEFAULT = `owner_user_id = ? AND (
@@ -308,15 +326,48 @@ const DROPPED_PERSONAL_DEFAULT = `owner_user_id = ? AND (
       WHERE survivor_default.owner_user_id = ?
         AND survivor_default.provider = model_provider_account_defaults.provider
     )
-    OR provider_account_id IN (
-      SELECT loser_account.id FROM model_provider_accounts AS loser_account
-      WHERE ${DUPLICATE_PERSONAL_ACCOUNT}
-    )
+    OR provider_account_id IN (${RETIRED_ACCOUNT_IDS})
   )`;
 
+/** Moves whatever names a retired account to the one kept in its place. */
+function rebindRetiredAccount(options: {
+  readonly key: UserMergeCountKey;
+  readonly table: string;
+  /** Limits the rows to the survivor's own, by this column. */
+  readonly survivorColumn?: string;
+}): MergeOperation {
+  const { table, survivorColumn } = options;
+  const rows = `provider_account_id IN (${RETIRED_ACCOUNT_IDS})${
+    survivorColumn ? ` AND ${survivorColumn} = ?` : ""
+  }`;
+  const rowValues = (survivorId: string, loserId: string) => [
+    ...duplicateValues(survivorId, loserId),
+    ...(survivorColumn ? [survivorId] : []),
+  ];
+  return {
+    key: options.key,
+    execute: (db, survivorId, loserId, gate) =>
+      db
+        .prepare(
+          `UPDATE ${table}
+           SET provider_account_id = ${keptAccountId(`${table}.provider_account_id`)}
+           WHERE ${rows} AND ${gate.sql}`
+        )
+        .bind(
+          ...duplicateValues(survivorId, loserId),
+          ...rowValues(survivorId, loserId),
+          ...gate.values
+        ),
+    preview: (db, survivorId, loserId) =>
+      db
+        .prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${rows}`)
+        .bind(...rowValues(survivorId, loserId)),
+  };
+}
+
 /**
- * Personal provider connections move to the survivor. Defaults go first: one that stays on an
- * account would stop that account being archived.
+ * Personal provider connections move to the survivor. Defaults and session pins leave a retired
+ * account before it is archived: a default on it would stop that, and a session could not use it.
  */
 const PERSONAL_PROVIDER_OPERATIONS: readonly MergeOperation[] = [
   {
@@ -327,32 +378,41 @@ const PERSONAL_PROVIDER_OPERATIONS: readonly MergeOperation[] = [
           `DELETE FROM model_provider_account_defaults
            WHERE ${DROPPED_PERSONAL_DEFAULT} AND ${gate.sql}`
         )
-        .bind(loserId, survivorId, loserId, survivorId, ...gate.values),
+        .bind(loserId, survivorId, ...duplicateValues(survivorId, loserId), ...gate.values),
     preview: (db, survivorId, loserId) =>
       db
         .prepare(
           `SELECT COUNT(*) AS count FROM model_provider_account_defaults
            WHERE ${DROPPED_PERSONAL_DEFAULT}`
         )
-        .bind(loserId, survivorId, loserId, survivorId),
+        .bind(loserId, survivorId, ...duplicateValues(survivorId, loserId)),
   },
+  rebindRetiredAccount({
+    key: "personalProviderDefaultsRebound",
+    table: "model_provider_account_defaults",
+    survivorColumn: "owner_user_id",
+  }),
+  rebindRetiredAccount({
+    key: "personalProviderSessionsRebound",
+    table: "session_model_provider_auth",
+  }),
   {
     key: "personalProviderAccountsDeduped",
     execute: (db, survivorId, loserId, gate) =>
       db
         .prepare(
-          `UPDATE model_provider_accounts AS loser_account
-           SET archived_at = unixepoch() * 1000, lifecycle_version = lifecycle_version + 1
-           WHERE ${DUPLICATE_PERSONAL_ACCOUNT} AND ${gate.sql}`
+          `UPDATE model_provider_accounts
+           SET archived_at = ?, lifecycle_version = lifecycle_version + 1
+           WHERE id IN (${RETIRED_ACCOUNT_IDS}) AND ${gate.sql}`
         )
-        .bind(loserId, survivorId, ...gate.values),
+        .bind(Date.now(), ...duplicateValues(survivorId, loserId), ...gate.values),
     preview: (db, survivorId, loserId) =>
       db
         .prepare(
-          `SELECT COUNT(*) AS count FROM model_provider_accounts AS loser_account
-           WHERE ${DUPLICATE_PERSONAL_ACCOUNT}`
+          `SELECT COUNT(*) AS count FROM model_provider_accounts
+           WHERE id IN (${RETIRED_ACCOUNT_IDS})`
         )
-        .bind(loserId, survivorId),
+        .bind(...duplicateValues(survivorId, loserId)),
   },
   regularRepoint("personalProviderAccountsRepointed", "model_provider_accounts", "owner_user_id"),
   {

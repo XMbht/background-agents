@@ -430,6 +430,8 @@ export const USER_MERGE_COUNT_KEYS = [
   "providerAccountDefaultsCreatedRepointed",
   "providerAccountDefaultsUpdatedRepointed",
   "personalProviderDefaultsDeduped",
+  "personalProviderDefaultsRebound",
+  "personalProviderSessionsRebound",
   "personalProviderAccountsDeduped",
   "personalProviderAccountsRepointed",
   "personalProviderDefaultsRepointed",

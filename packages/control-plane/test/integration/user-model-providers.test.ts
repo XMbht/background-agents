@@ -75,11 +75,16 @@ function disallowUserProviders(): Promise<Response> {
   return api(ADMIN, "/model-provider-settings", "PUT", { userProvidersEnabled: false });
 }
 
-async function createDefaultAccount(id: string, owner: string | null): Promise<void> {
+async function createDefaultAccount(
+  id: string,
+  owner: string | null,
+  externalAccountId?: string
+): Promise<void> {
   await new ModelProviderAccountStore(db(), owner).create({
     id,
     provider: "openai",
     displayName: owner ? "Personal" : "Workspace",
+    externalAccountId,
     now: 10,
   });
   await new ProviderDefaultStore(db(), owner).set("openai", id, owner, 20);
@@ -185,6 +190,18 @@ describe("personal model providers", () => {
     expect((await api(ALICE, `${KEYS_PATH}/${keyId}`, "DELETE")).status).toBe(204);
   });
 
+  it("let a default account be cleared and then archived while disallowed", async () => {
+    const accountId = "2".repeat(32);
+    await createDefaultAccount(accountId, ALICE.userId);
+    expect((await disallowUserProviders()).status).toBe(200);
+    const archive = () => api(ALICE, `/me/model-provider-accounts/${accountId}`, "DELETE");
+
+    expect((await archive()).status).toBe(409);
+    const cleared = await api(ALICE, "/me/model-provider-account-defaults/openai", "DELETE");
+    expect(cleared.status).toBe(204);
+    expect((await archive()).status).toBe(204);
+  });
+
   it("make a model eligible for enabling without connecting it for anyone else", async () => {
     await addKey(ALICE, "sk-alice");
     const connections = async (actor: Actor) =>
@@ -219,9 +236,107 @@ describe("personal model providers", () => {
       },
     ];
 
-    expect(await inheritProviderAuth(db(), parentAuth, ALICE.userId)).toEqual(parentAuth);
-    expect(await inheritProviderAuth(db(), parentAuth, BOB.userId)).toEqual([]);
+    const inherit = (userId: string) =>
+      inheritProviderAuth(db(), parentAuth, {
+        parentSessionId: "parent",
+        userId,
+        harness: "opencode",
+      });
+
+    expect(await inherit(ALICE.userId)).toEqual([
+      { ...parentAuth[0], inheritedFromSessionId: "parent" },
+    ]);
+    expect(await inherit(BOB.userId)).toEqual([]);
   });
+
+  it("give way to the child owner's default subscription in a child session", async () => {
+    const workspaceId = "1".repeat(32);
+    const aliceId = "2".repeat(32);
+    const bobId = "3".repeat(32);
+    await createDefaultAccount(workspaceId, null);
+    await createDefaultAccount(aliceId, ALICE.userId);
+    const parentAuth = [
+      {
+        provider: "openai" as const,
+        authMode: "provider_account" as const,
+        providerAccountId: aliceId,
+        selectionSource: "user_default",
+      },
+    ];
+    const inherit = () =>
+      inheritProviderAuth(db(), parentAuth, {
+        parentSessionId: "parent",
+        userId: BOB.userId,
+        harness: "opencode",
+      });
+
+    expect(await inherit()).toEqual([expect.objectContaining({ providerAccountId: workspaceId })]);
+
+    await createDefaultAccount(bobId, BOB.userId);
+    expect(await inherit()).toEqual([
+      {
+        provider: "openai",
+        authMode: "provider_account",
+        providerAccountId: bobId,
+        selectionSource: "user_default",
+      },
+    ]);
+  });
+
+  it.each([
+    { sourceStatus: "active", targetStatus: "active", kept: "target" },
+    { sourceStatus: "active", targetStatus: "reconnect_required", kept: "source" },
+    { sourceStatus: "disabled", targetStatus: "active", kept: "target" },
+  ])(
+    "keep the $kept copy of one subscription in a merge ($sourceStatus into $targetStatus)",
+    async ({ sourceStatus, targetStatus, kept }) => {
+      const source = "50bce000000000000000000000000000";
+      await insertCanonicalUser({ id: source, email: "alice@corp.example", displayName: "Alice" });
+      const ids = { source: "4".repeat(32), target: "5".repeat(32) };
+      await createDefaultAccount(ids.source, source, "acct-shared");
+      await createDefaultAccount(ids.target, BOB.userId, "acct-shared");
+      const sessions = [await createdSessionId(BOB), await createdSessionId(BOB)];
+      await env.DB.prepare(
+        "UPDATE session_model_provider_auth SET provider_account_id = ? WHERE session_id = ?"
+      )
+        .bind(ids.source, sessions[0])
+        .run();
+      for (const [owner, status] of [
+        ["source", sourceStatus],
+        ["target", targetStatus],
+      ] as const) {
+        if (status === "active") continue;
+        if (status === "disabled") {
+          // A default account cannot be disabled.
+          await env.DB.prepare(
+            "DELETE FROM model_provider_account_defaults WHERE provider_account_id = ?"
+          )
+            .bind(ids[owner])
+            .run();
+        }
+        await env.DB.prepare("UPDATE model_provider_accounts SET status = ? WHERE id = ?")
+          .bind(status, ids[owner])
+          .run();
+      }
+
+      const merged = await api(ADMIN, "/members/merge", "POST", {
+        sourceUserId: source,
+        targetUserId: BOB.userId,
+      });
+
+      expect(merged.status).toBe(200);
+      const keptId = ids[kept as keyof typeof ids];
+      const live = await env.DB.prepare(
+        `SELECT id, owner_user_id AS owner FROM model_provider_accounts WHERE archived_at IS NULL`
+      ).all();
+      expect(live.results).toEqual([{ id: keptId, owner: BOB.userId }]);
+      for (const sessionId of sessions) {
+        expect(await openAiAuth(sessionId)).toMatchObject({ providerAccountId: keptId });
+      }
+      const defaults = await new ProviderDefaultStore(db(), BOB.userId).list();
+      expect(defaults.map((entry) => entry.providerAccountId)).toEqual([keptId]);
+    }
+  );
 
   it("follow their owner through a member merge", async () => {
     const source = "50bce000000000000000000000000000";

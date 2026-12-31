@@ -13,7 +13,7 @@ import { useConnectionScope } from "@/hooks/use-connection-scope";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { MODEL_PREFERENCES_KEY } from "@/hooks/use-enabled-models";
 import { browserApiFetch, type BrowserApiPath } from "@/lib/browser-api-fetch";
-import { scopedApiPath, type ConnectionScope } from "@/lib/connection-scope";
+import { scopedApiPath, scopedResourceKey, type ConnectionScope } from "@/lib/connection-scope";
 
 const MODEL_PROVIDERS_KEY = "/api/model-providers";
 
@@ -89,13 +89,19 @@ const createResponseSchema = z.object({
 export function useModelProviders(options: { scope?: ConnectionScope; enabled?: boolean } = {}) {
   const contextScope = useConnectionScope();
   const scope = options.scope ?? contextScope;
-  const { hasPermission } = useCurrentUserAuthorization();
+  const {
+    authorization,
+    loading: authorizationLoading,
+    hasPermission,
+  } = useCurrentUserAuthorization();
   // Everyone may read their own connections.
   const canRead =
     (options.enabled ?? true) && (scope === "personal" || hasPermission("provider_accounts.read"));
-  const key = canRead ? scopedApiPath(MODEL_PROVIDERS_KEY, scope) : null;
-  const result = useSWR(key, async (path: BrowserApiPath) => {
-    return (await requestJson(path, modelProvidersResponseSchema)).providers;
+  const key = scopedResourceKey(MODEL_PROVIDERS_KEY, scope, authorization?.userId);
+  const result = useSWR(canRead ? key : null, async () => {
+    return (
+      await requestJson(scopedApiPath(MODEL_PROVIDERS_KEY, scope), modelProvidersResponseSchema)
+    ).providers;
   });
   const { mutate: mutateStatuses } = result;
   const { mutate: mutateCache } = useSWRConfig();
@@ -107,7 +113,9 @@ export function useModelProviders(options: { scope?: ConnectionScope; enabled?: 
   }, [mutateCache, mutateStatuses]);
   return {
     providers: (result.data ?? []) as ModelProviderConnectionStatus[],
-    loading: result.isLoading,
+    /** False until the statuses have been read, or when they may not be. */
+    statusesKnown: result.data !== undefined,
+    loading: (canRead && scope === "personal" && !!authorizationLoading) || result.isLoading,
     error: result.error,
     refresh,
   };

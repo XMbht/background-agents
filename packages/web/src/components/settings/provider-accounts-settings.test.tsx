@@ -118,6 +118,7 @@ vi.mock("@/hooks/use-provider-accounts", () => ({
   }),
   runProviderAccountAction: (...args: unknown[]) => runAction(...args),
   archiveProviderAccount: (...args: unknown[]) => archiveAccount(...args),
+  removeProviderAccountDefault: (...args: unknown[]) => removeDefault(...args),
   connectProviderAccount: (...args: unknown[]) => connectAccount(...args),
   reconnectProviderAccount: (...args: unknown[]) => reconnectAccount(...args),
   renameProviderAccount: (...args: unknown[]) => renameAccount(...args),
@@ -152,14 +153,18 @@ vi.mock("@/hooks/use-model-providers", () => ({
   renameProviderApiKey: (...args: unknown[]) => renameApiKey(...args),
 }));
 
-let userProvidersEnabled: boolean;
+let userProvidersEnabled: boolean | undefined;
+let settingsError: Error | undefined;
 const setUserProvidersEnabled = vi.fn();
+const refreshSettings = vi.fn();
+const removeDefault = vi.fn();
 
 vi.mock("@/hooks/use-model-provider-settings", () => ({
   useModelProviderSettings: () => ({
     userProvidersEnabled,
     loading: false,
-    error: undefined,
+    error: settingsError,
+    refresh: refreshSettings,
     setUserProvidersEnabled,
   }),
 }));
@@ -211,7 +216,10 @@ describe("ProviderAccountsSettings", () => {
     defaultsResult = [];
     allowedPermissions = null;
     userProvidersEnabled = true;
+    settingsError = undefined;
     setUserProvidersEnabled.mockResolvedValue(undefined);
+    removeDefault.mockResolvedValue(undefined);
+    archiveAccount.mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
@@ -321,6 +329,56 @@ describe("ProviderAccountsSettings", () => {
       expect(await screen.findByRole("menuitem", { name: "Archive" })).toBeInTheDocument();
       expect(screen.queryByRole("menuitem", { name: "Reconnect" })).not.toBeInTheDocument();
       expect(screen.queryByRole("menuitem", { name: "Disable" })).not.toBeInTheDocument();
+    });
+
+    it("lists a saved account that cannot be used, so it can be removed", () => {
+      userProvidersEnabled = false;
+      accountsResult = [{ ...account, status: "disabled" }];
+      modelProvidersResult = modelProvidersResult.map((status) => ({
+        ...status,
+        subscription: { connected: false, accounts: 0 },
+      }));
+
+      renderPersonal();
+
+      expect(screen.getByRole("region", { name: /ChatGPT/ })).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: /xAI/ })).not.toBeInTheDocument();
+    });
+
+    it.each([true, false])(
+      "clear a default account before archiving it (allowed: %s)",
+      async (allowed) => {
+        userProvidersEnabled = allowed;
+        defaultsResult = [defaultRow(account.id, null)];
+
+        renderPersonal();
+        fireEvent.pointerDown(
+          screen.getByRole("button", { name: "More actions for Team ChatGPT" }),
+          { button: 0, ctrlKey: false }
+        );
+        fireEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
+
+        await waitFor(() => expect(archiveAccount).toHaveBeenCalledWith(account.id, "personal"));
+        expect(removeDefault).toHaveBeenCalledWith("openai", "personal");
+        expect(removeDefault.mock.invocationCallOrder[0]).toBeLessThan(
+          archiveAccount.mock.invocationCallOrder[0]
+        );
+      }
+    );
+
+    it("say so, with a retry, when the workspace setting cannot be read", () => {
+      userProvidersEnabled = undefined;
+      settingsError = new Error("unavailable");
+
+      renderPersonal();
+
+      expect(screen.getByRole("alert")).toHaveTextContent("Failed to check");
+      expect(
+        screen.queryByRole("button", { name: "Connect ChatGPT subscription" })
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(refreshSettings).toHaveBeenCalled();
     });
   });
 
