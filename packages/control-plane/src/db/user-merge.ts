@@ -148,6 +148,10 @@ export const USER_MERGE_COUNT_KEYS = [
   "providerAccountsUpdatedRepointed",
   "providerAccountDefaultsCreatedRepointed",
   "providerAccountDefaultsUpdatedRepointed",
+  "personalProviderDefaultsDeduped",
+  "personalProviderAccountsDeduped",
+  "personalProviderAccountsRepointed",
+  "personalProviderDefaultsRepointed",
   "skillsCreatedRepointed",
   "skillsUpdatedRepointed",
   "skillRevisionsCreatedRepointed",
@@ -287,6 +291,80 @@ function mergeUserSetting(options: {
   ];
 }
 
+/** A loser's personal account that connects an identity the survivor has already connected. */
+const DUPLICATE_PERSONAL_ACCOUNT = `loser_account.owner_user_id = ?
+  AND loser_account.archived_at IS NULL AND EXISTS (
+    SELECT 1 FROM model_provider_accounts AS survivor_account
+    WHERE survivor_account.owner_user_id = ?
+      AND survivor_account.provider = loser_account.provider
+      AND survivor_account.external_account_id = loser_account.external_account_id
+      AND survivor_account.archived_at IS NULL
+  )`;
+
+/** A loser's default the survivor's replaces, or one naming an account about to be archived. */
+const DROPPED_PERSONAL_DEFAULT = `owner_user_id = ? AND (
+    EXISTS (
+      SELECT 1 FROM model_provider_account_defaults AS survivor_default
+      WHERE survivor_default.owner_user_id = ?
+        AND survivor_default.provider = model_provider_account_defaults.provider
+    )
+    OR provider_account_id IN (
+      SELECT loser_account.id FROM model_provider_accounts AS loser_account
+      WHERE ${DUPLICATE_PERSONAL_ACCOUNT}
+    )
+  )`;
+
+/**
+ * Personal provider connections move to the survivor. Defaults go first: one that stays on an
+ * account would stop that account being archived.
+ */
+const PERSONAL_PROVIDER_OPERATIONS: readonly MergeOperation[] = [
+  {
+    key: "personalProviderDefaultsDeduped",
+    execute: (db, survivorId, loserId, gate) =>
+      db
+        .prepare(
+          `DELETE FROM model_provider_account_defaults
+           WHERE ${DROPPED_PERSONAL_DEFAULT} AND ${gate.sql}`
+        )
+        .bind(loserId, survivorId, loserId, survivorId, ...gate.values),
+    preview: (db, survivorId, loserId) =>
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM model_provider_account_defaults
+           WHERE ${DROPPED_PERSONAL_DEFAULT}`
+        )
+        .bind(loserId, survivorId, loserId, survivorId),
+  },
+  {
+    key: "personalProviderAccountsDeduped",
+    execute: (db, survivorId, loserId, gate) =>
+      db
+        .prepare(
+          `UPDATE model_provider_accounts AS loser_account
+           SET archived_at = unixepoch() * 1000, lifecycle_version = lifecycle_version + 1
+           WHERE ${DUPLICATE_PERSONAL_ACCOUNT} AND ${gate.sql}`
+        )
+        .bind(loserId, survivorId, ...gate.values),
+    preview: (db, survivorId, loserId) =>
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM model_provider_accounts AS loser_account
+           WHERE ${DUPLICATE_PERSONAL_ACCOUNT}`
+        )
+        .bind(loserId, survivorId),
+  },
+  regularRepoint("personalProviderAccountsRepointed", "model_provider_accounts", "owner_user_id"),
+  {
+    ...regularRepoint(
+      "personalProviderDefaultsRepointed",
+      "model_provider_account_defaults",
+      "owner_user_id"
+    ),
+    subtract: "personalProviderDefaultsDeduped",
+  },
+];
+
 const BEFORE_SKILL_PROFILE_OPERATIONS = [
   ...dedupeThenRepoint({
     dedupeKey: "identitiesDeduped",
@@ -415,6 +493,7 @@ const FINAL_REPOINT_OPERATIONS = [
 
 const TABLE_OPERATIONS = [
   ...BEFORE_SKILL_PROFILE_OPERATIONS,
+  ...PERSONAL_PROVIDER_OPERATIONS,
   SKILL_CATALOG_GENERATION_OPERATION,
   ...SKILL_PROFILE_OPERATIONS,
   ...FINAL_REPOINT_OPERATIONS,
@@ -739,6 +818,7 @@ export async function mergeUsers(
       .bind(survivorId, loserId, ...gate.values)
   );
   addOperations(BEFORE_SKILL_PROFILE_OPERATIONS);
+  addOperations(PERSONAL_PROVIDER_OPERATIONS);
 
   // Profile resolution uses this generation as a consistency fence. Advance
   // it before any profile membership or ownership rows are changed.

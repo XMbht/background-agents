@@ -1,0 +1,257 @@
+import { env } from "cloudflare:test";
+import type { ModelProviderConnectionStatus } from "@open-inspect/shared/model-providers";
+import type { BuiltInRoleKey } from "@open-inspect/shared/rbac";
+import { beforeEach, describe, expect, it } from "vitest";
+import { ModelProviderAccountStore } from "../../src/db/model-provider-accounts";
+import { ProviderDefaultStore } from "../../src/db/provider-account-defaults";
+import { createProviderApiKey } from "../../src/db/provider-api-keys";
+import { SessionIndexStore } from "../../src/db/session-index";
+import { inheritProviderAuth } from "../../src/model-provider-accounts/inherited-provider-auth";
+import { getSessionProviderAccount } from "../../src/model-provider-accounts/session-account";
+import { cleanD1TablesWithoutProviders } from "./cleanup";
+import { connectProviderApiKey } from "./connected-providers";
+import { serviceFetch, sqlDatabase } from "./helpers";
+import { insertCanonicalUser } from "./identity-seed-helpers";
+import { getUserEnvVars } from "./session-do-access";
+
+const BASE = "https://test.local";
+const MODEL = "openai/gpt-5.5";
+const KEYS_PATH = "/me/model-providers/openai/api-keys";
+
+interface Actor {
+  userId: string;
+  role: BuiltInRoleKey;
+}
+
+const ALICE: Actor = { userId: "a11ce000000000000000000000000000", role: "member" };
+const BOB: Actor = { userId: "b0b00000000000000000000000000000", role: "member" };
+const ADMIN: Actor = { userId: "adad0000000000000000000000000000", role: "administrator" };
+
+function db() {
+  return sqlDatabase(env.DB);
+}
+
+function api(actor: Actor, path: string, method = "GET", body?: unknown): Promise<Response> {
+  return serviceFetch(`${BASE}${path}`, {
+    method,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    as: actor,
+  });
+}
+
+async function addKey(actor: Actor, value: string): Promise<string> {
+  const response = await api(actor, KEYS_PATH, "POST", { fields: { OPENAI_API_KEY: value } });
+  expect(response.status).toBe(201);
+  return (await response.json<{ keyId: string }>()).keyId;
+}
+
+async function configuredProviders(actor: Actor, path: string): Promise<string[]> {
+  const response = await api(actor, path);
+  expect(response.status).toBe(200);
+  const { providers } = await response.json<{ providers: ModelProviderConnectionStatus[] }>();
+  return providers.filter((entry) => entry.apiKey?.configured).map((entry) => entry.id);
+}
+
+function createSession(actor: Actor, body: Record<string, unknown> = {}): Promise<Response> {
+  return api(actor, "/sessions", "POST", { title: "Session", model: MODEL, ...body });
+}
+
+async function createdSessionId(actor: Actor): Promise<string> {
+  const response = await createSession(actor);
+  expect(response.status).toBe(201);
+  return (await response.json<{ sessionId: string }>()).sessionId;
+}
+
+function sessionEnv(sessionId: string) {
+  return getUserEnvVars(env.SESSION.get(env.SESSION.idFromName(sessionId)));
+}
+
+async function openAiAuth(sessionId: string) {
+  const auth = await new SessionIndexStore(env.DB).getProviderAuth(sessionId);
+  return auth.find((entry) => entry.provider === "openai");
+}
+
+function disallowUserProviders(): Promise<Response> {
+  return api(ADMIN, "/model-provider-settings", "PUT", { userProvidersEnabled: false });
+}
+
+async function createDefaultAccount(id: string, owner: string | null): Promise<void> {
+  await new ModelProviderAccountStore(db(), owner).create({
+    id,
+    provider: "openai",
+    displayName: owner ? "Personal" : "Workspace",
+    now: 10,
+  });
+  await new ProviderDefaultStore(db(), owner).set("openai", id, owner, 20);
+}
+
+describe("personal model providers", () => {
+  beforeEach(async () => {
+    await cleanD1TablesWithoutProviders();
+    // Sign everyone in, so their rows exist before anything refers to them.
+    for (const actor of [ALICE, BOB, ADMIN]) await api(actor, "/model-provider-settings");
+  });
+
+  it("are allowed until an administrator turns them off", async () => {
+    const initial = await api(ALICE, "/model-provider-settings");
+    expect(await initial.json()).toEqual({ userProvidersEnabled: true });
+
+    const refused = await api(ALICE, "/model-provider-settings", "PUT", {
+      userProvidersEnabled: false,
+    });
+    expect(refused.status).toBe(403);
+
+    expect((await disallowUserProviders()).status).toBe(200);
+    const after = await api(ALICE, "/model-provider-settings");
+    expect(await after.json()).toEqual({ userProvidersEnabled: false });
+  });
+
+  it("are visible to and manageable by their owner only", async () => {
+    const keyId = await addKey(ALICE, "sk-alice");
+
+    expect(await configuredProviders(ALICE, "/me/model-providers")).toEqual(["openai"]);
+    expect(await configuredProviders(BOB, "/me/model-providers")).toEqual([]);
+    expect(await configuredProviders(ADMIN, "/model-providers")).toEqual([]);
+
+    const renameByBob = await api(BOB, `${KEYS_PATH}/${keyId}`, "PATCH", { displayName: "Mine" });
+    expect(renameByBob.status).toBe(404);
+    expect((await api(BOB, `${KEYS_PATH}/${keyId}`, "DELETE")).status).toBe(404);
+    const workspaceDelete = await api(ADMIN, `/model-providers/openai/api-keys/${keyId}`, "DELETE");
+    expect(workspaceDelete.status).toBe(404);
+    expect(await configuredProviders(ALICE, "/me/model-providers")).toEqual(["openai"]);
+  });
+
+  it("serve their owner's sessions and nobody else's", async () => {
+    const keyId = await addKey(ALICE, "sk-alice");
+
+    const aliceSession = await createdSessionId(ALICE);
+    expect(await sessionEnv(aliceSession)).toMatchObject({ OPENAI_API_KEY: "sk-alice" });
+
+    const bobSession = await createSession(BOB);
+    expect(bobSession.status).toBe(400);
+    expect(await bobSession.json()).toMatchObject({ code: "provider_not_connected" });
+
+    await connectProviderApiKey("openai", { OPENAI_API_KEY: "sk-workspace" });
+    const bobOnWorkspace = await createdSessionId(BOB);
+    expect(await sessionEnv(bobOnWorkspace)).toMatchObject({ OPENAI_API_KEY: "sk-workspace" });
+    expect(await sessionEnv(aliceSession)).toMatchObject({ OPENAI_API_KEY: "sk-alice" });
+
+    const borrowed = await createSession(BOB, {
+      providerSelections: { openai: { mode: "api_key", accountId: keyId } },
+    });
+    expect(borrowed.status).toBe(404);
+  });
+
+  it("put the owner's default subscription ahead of the workspace's", async () => {
+    const workspaceId = "1".repeat(32);
+    const aliceId = "2".repeat(32);
+    await createDefaultAccount(workspaceId, null);
+    await createDefaultAccount(aliceId, ALICE.userId);
+
+    const aliceSession = await createdSessionId(ALICE);
+    expect(await openAiAuth(aliceSession)).toMatchObject({
+      providerAccountId: aliceId,
+      selectionSource: "user_default",
+    });
+    const bobSession = await createdSessionId(BOB);
+    expect(await openAiAuth(bobSession)).toMatchObject({
+      providerAccountId: workspaceId,
+      selectionSource: "installation_default",
+    });
+
+    const borrowed = await createSession(BOB, {
+      providerSelections: { openai: { mode: "provider_account", accountId: aliceId } },
+    });
+    expect(borrowed.status).toBe(404);
+
+    expect(await getSessionProviderAccount(db(), aliceSession, aliceId)).not.toBeNull();
+    expect(await getSessionProviderAccount(db(), bobSession, aliceId)).toBeNull();
+    expect((await disallowUserProviders()).status).toBe(200);
+    expect(await getSessionProviderAccount(db(), aliceSession, aliceId)).toBeNull();
+  });
+
+  it("stop serving sessions when disallowed, and can still be listed and removed", async () => {
+    await connectProviderApiKey("openai", { OPENAI_API_KEY: "sk-workspace" });
+    const keyId = await addKey(ALICE, "sk-alice");
+    const sessionId = await createdSessionId(ALICE);
+
+    expect((await disallowUserProviders()).status).toBe(200);
+
+    expect(await sessionEnv(sessionId)).toMatchObject({ OPENAI_API_KEY: "sk-workspace" });
+    const added = await api(ALICE, KEYS_PATH, "POST", { fields: { OPENAI_API_KEY: "sk-new" } });
+    expect(added.status).toBe(403);
+    expect(await added.json()).toMatchObject({ code: "user_providers_disabled" });
+    expect(await configuredProviders(ALICE, "/me/model-providers")).toEqual(["openai"]);
+    expect((await api(ALICE, `${KEYS_PATH}/${keyId}`, "DELETE")).status).toBe(204);
+  });
+
+  it("make a model eligible for enabling without connecting it for anyone else", async () => {
+    await addKey(ALICE, "sk-alice");
+    const connections = async (actor: Actor) =>
+      (await api(actor, "/model-preferences")).json<{
+        providerConnections: { id: string }[];
+        enablementProviderConnections?: { id: string }[];
+      }>();
+
+    const admin = await connections(ADMIN);
+    expect(admin.providerConnections).toEqual([]);
+    expect(admin.enablementProviderConnections).toEqual([
+      expect.objectContaining({ id: "openai" }),
+    ]);
+    const alice = await connections(ALICE);
+    expect(alice.providerConnections).toEqual([expect.objectContaining({ id: "openai" })]);
+    const bob = await connections(BOB);
+    expect(bob.providerConnections).toEqual([]);
+    expect(bob.enablementProviderConnections).toBeUndefined();
+
+    expect((await disallowUserProviders()).status).toBe(200);
+    expect((await connections(ADMIN)).enablementProviderConnections).toEqual([]);
+  });
+
+  it("are not inherited by a child session belonging to another user", async () => {
+    const keyId = await addKey(ALICE, "sk-alice");
+    const parentAuth = [
+      {
+        provider: "openai" as const,
+        authMode: "api_key" as const,
+        apiKeyAccountId: keyId,
+        selectionSource: "explicit",
+      },
+    ];
+
+    expect(await inheritProviderAuth(db(), parentAuth, ALICE.userId)).toEqual(parentAuth);
+    expect(await inheritProviderAuth(db(), parentAuth, BOB.userId)).toEqual([]);
+  });
+
+  it("follow their owner through a member merge", async () => {
+    const source = "50bce000000000000000000000000000";
+    await insertCanonicalUser({ id: source, email: "alice@corp.example", displayName: "Alice" });
+    await createProviderApiKey(
+      db(),
+      env,
+      "openai",
+      { OPENAI_API_KEY: "sk-source" },
+      { userId: source },
+      undefined,
+      source
+    );
+
+    await addKey(BOB, "sk-target");
+
+    const merged = await api(ADMIN, "/members/merge", "POST", {
+      sourceUserId: source,
+      targetUserId: BOB.userId,
+    });
+
+    expect(merged.status).toBe(200);
+    const keys = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM model_provider_accounts WHERE owner_user_id = ?"
+    )
+      .bind(BOB.userId)
+      .first<{ n: number }>();
+    expect(keys?.n).toBe(2);
+    // The target's own default stands.
+    const bobSession = await createdSessionId(BOB);
+    expect(await sessionEnv(bobSession)).toMatchObject({ OPENAI_API_KEY: "sk-target" });
+  });
+});
