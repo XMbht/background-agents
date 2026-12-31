@@ -1,7 +1,9 @@
 import useSWR from "swr";
 import { z, type ZodType } from "zod";
+import { useConnectionScope } from "@/hooks/use-connection-scope";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { browserApiFetch, type BrowserApiPath } from "@/lib/browser-api-fetch";
+import { scopedApiPath, type ConnectionScope } from "@/lib/connection-scope";
 import type { ModelProviderId } from "@open-inspect/shared/model-providers";
 import {
   modelProviderAccountDefaultsResponseSchema,
@@ -90,13 +92,21 @@ async function requestProviderResourceWithoutContent(
   if (response.status !== 204) throw new Error("Invalid provider account response");
 }
 
-export function useProviderAccounts() {
+/**
+ * The subscription accounts and provider defaults of one scope: the surrounding
+ * `ConnectionScopeContext`, unless `options.scope` names it. `enabled: false` reads nothing.
+ */
+export function useProviderAccounts(options: { scope?: ConnectionScope; enabled?: boolean } = {}) {
+  const contextScope = useConnectionScope();
+  const scope = options.scope ?? contextScope;
   const { hasPermission } = useCurrentUserAuthorization();
-  const canRead = hasPermission("provider_accounts.read");
-  const accounts = useSWR(canRead ? ACCOUNTS_KEY : null, async (path) => {
+  // Everyone may read their own connections.
+  const canRead =
+    (options.enabled ?? true) && (scope === "personal" || hasPermission("provider_accounts.read"));
+  const accounts = useSWR(canRead ? scopedApiPath(ACCOUNTS_KEY, scope) : null, async (path) => {
     return (await requestProviderResource(path, modelProviderAccountsResponseSchema)).accounts;
   });
-  const defaults = useSWR(canRead ? DEFAULTS_KEY : null, async (path) => {
+  const defaults = useSWR(canRead ? scopedApiPath(DEFAULTS_KEY, scope) : null, async (path) => {
     return (await requestProviderResource(path, modelProviderAccountDefaultsResponseSchema))
       .defaults;
   });
@@ -118,23 +128,28 @@ export function useProviderAccounts() {
   };
 }
 
-export async function connectProviderAccount(input: ConnectModelProviderAccountRequest) {
+export async function connectProviderAccount(
+  input: ConnectModelProviderAccountRequest,
+  scope: ConnectionScope = "workspace"
+) {
   return (
-    await requestProviderResource(ACCOUNTS_KEY, createModelProviderAccountResponseSchema, {
-      method: "POST",
-      body: input,
-    })
+    await requestProviderResource(
+      scopedApiPath(ACCOUNTS_KEY, scope),
+      createModelProviderAccountResponseSchema,
+      { method: "POST", body: input }
+    )
   ).account;
 }
 
 export async function startProviderDeviceAuthorization(
   provider: SubscriptionProviderId,
-  input: StartProviderDeviceAuthorizationRequest
+  input: StartProviderDeviceAuthorizationRequest,
+  scope: ConnectionScope = "workspace"
 ): Promise<StartProviderDeviceAuthorizationResponse> {
   const parsedProvider = subscriptionProviderIdSchema.parse(provider);
   const request = startProviderDeviceAuthorizationRequestSchema.parse(input);
   return requestProviderResource(
-    `${ACCOUNTS_KEY}/device-authorizations/${parsedProvider}`,
+    scopedApiPath(`${ACCOUNTS_KEY}/device-authorizations/${parsedProvider}`, scope),
     startProviderDeviceAuthorizationResponseSchema,
     { method: "POST", body: request }
   );
@@ -143,12 +158,13 @@ export async function startProviderDeviceAuthorization(
 export async function pollProviderDeviceAuthorization(
   provider: SubscriptionProviderId,
   transactionId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  scope: ConnectionScope = "workspace"
 ) {
   const parsedProvider = subscriptionProviderIdSchema.parse(provider);
   const id = providerDeviceAuthorizationIdSchema.parse(transactionId);
   return requestProviderResource(
-    `${ACCOUNTS_KEY}/device-authorizations/${parsedProvider}/${id}/poll`,
+    scopedApiPath(`${ACCOUNTS_KEY}/device-authorizations/${parsedProvider}/${id}/poll`, scope),
     providerDeviceAuthorizationStatusResponseSchema,
     { method: "POST", body: {}, signal }
   );
@@ -156,24 +172,26 @@ export async function pollProviderDeviceAuthorization(
 
 export async function cancelProviderDeviceAuthorization(
   provider: SubscriptionProviderId,
-  transactionId: string
+  transactionId: string,
+  scope: ConnectionScope = "workspace"
 ) {
   const parsedProvider = subscriptionProviderIdSchema.parse(provider);
   const id = providerDeviceAuthorizationIdSchema.parse(transactionId);
   await requestProviderResourceWithoutContent(
-    `${ACCOUNTS_KEY}/device-authorizations/${parsedProvider}/${id}`,
+    scopedApiPath(`${ACCOUNTS_KEY}/device-authorizations/${parsedProvider}/${id}`, scope),
     { method: "DELETE" }
   );
 }
 
 export async function startProviderAuthorizationCode(
   provider: SubscriptionProviderId,
-  input: StartProviderAuthorizationCodeRequest
+  input: StartProviderAuthorizationCodeRequest,
+  scope: ConnectionScope = "workspace"
 ): Promise<StartProviderAuthorizationCodeResponse> {
   const parsedProvider = subscriptionProviderIdSchema.parse(provider);
   const request = startProviderAuthorizationCodeRequestSchema.parse(input);
   return requestProviderResource(
-    `${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}`,
+    scopedApiPath(`${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}`, scope),
     startProviderAuthorizationCodeResponseSchema,
     { method: "POST", body: request }
   );
@@ -182,12 +200,13 @@ export async function startProviderAuthorizationCode(
 export async function readProviderAuthorizationCodeStatus(
   provider: SubscriptionProviderId,
   transactionId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  scope: ConnectionScope = "workspace"
 ): Promise<ProviderAuthorizationCodeStatusResponse> {
   const parsedProvider = subscriptionProviderIdSchema.parse(provider);
   const id = providerDeviceAuthorizationIdSchema.parse(transactionId);
   return requestProviderResource(
-    `${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}/${id}`,
+    scopedApiPath(`${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}/${id}`, scope),
     providerAuthorizationCodeStatusResponseSchema,
     { signal }
   );
@@ -197,13 +216,14 @@ export async function completeProviderAuthorizationCode(
   provider: SubscriptionProviderId,
   transactionId: string,
   code: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  scope: ConnectionScope = "workspace"
 ): Promise<ProviderAuthorizationCodeStatusResponse> {
   const parsedProvider = subscriptionProviderIdSchema.parse(provider);
   const id = providerDeviceAuthorizationIdSchema.parse(transactionId);
   const request = completeProviderAuthorizationCodeRequestSchema.parse({ code });
   return requestProviderResource(
-    `${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}/${id}/complete`,
+    scopedApiPath(`${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}/${id}/complete`, scope),
     providerAuthorizationCodeStatusResponseSchema,
     { method: "POST", body: request, signal }
   );
@@ -211,32 +231,39 @@ export async function completeProviderAuthorizationCode(
 
 export async function cancelProviderAuthorizationCode(
   provider: SubscriptionProviderId,
-  transactionId: string
+  transactionId: string,
+  scope: ConnectionScope = "workspace"
 ) {
   const parsedProvider = subscriptionProviderIdSchema.parse(provider);
   const id = providerDeviceAuthorizationIdSchema.parse(transactionId);
   await requestProviderResourceWithoutContent(
-    `${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}/${id}`,
+    scopedApiPath(`${ACCOUNTS_KEY}/authorization-codes/${parsedProvider}/${id}`, scope),
     { method: "DELETE" }
   );
 }
 
-export async function renameProviderAccount(id: string, displayName: string) {
+export async function renameProviderAccount(
+  id: string,
+  displayName: string,
+  scope: ConnectionScope = "workspace"
+) {
   return (
-    await requestProviderResource(`${ACCOUNTS_KEY}/${id}`, modelProviderAccountResponseSchema, {
-      method: "PATCH",
-      body: { displayName },
-    })
+    await requestProviderResource(
+      scopedApiPath(`${ACCOUNTS_KEY}/${id}`, scope),
+      modelProviderAccountResponseSchema,
+      { method: "PATCH", body: { displayName } }
+    )
   ).account;
 }
 
 export async function reconnectProviderAccount(
   id: string,
-  input: ReconnectModelProviderAccountRequest
+  input: ReconnectModelProviderAccountRequest,
+  scope: ConnectionScope = "workspace"
 ) {
   return (
     await requestProviderResource(
-      `${ACCOUNTS_KEY}/${id}/reconnect`,
+      scopedApiPath(`${ACCOUNTS_KEY}/${id}/reconnect`, scope),
       modelProviderAccountResponseSchema,
       { method: "POST", body: input }
     )
@@ -245,29 +272,33 @@ export async function reconnectProviderAccount(
 
 export async function runProviderAccountAction(
   id: string,
-  action: "verify" | "disable" | "enable"
+  action: "verify" | "disable" | "enable",
+  scope: ConnectionScope = "workspace"
 ) {
   return (
     await requestProviderResource(
-      `${ACCOUNTS_KEY}/${id}/${action}`,
+      scopedApiPath(`${ACCOUNTS_KEY}/${id}/${action}`, scope),
       modelProviderAccountResponseSchema,
       { method: "POST", body: {} }
     )
   ).account;
 }
 
-export async function archiveProviderAccount(id: string) {
-  return requestProviderResourceWithoutContent(`${ACCOUNTS_KEY}/${id}`, { method: "DELETE" });
+export async function archiveProviderAccount(id: string, scope: ConnectionScope = "workspace") {
+  return requestProviderResourceWithoutContent(scopedApiPath(`${ACCOUNTS_KEY}/${id}`, scope), {
+    method: "DELETE",
+  });
 }
 
 /** Sets the provider's default connection: a subscription account or an API key id. */
 export async function setProviderAccountDefault(
   provider: ModelProviderId,
-  providerAccountId: string
+  providerAccountId: string,
+  scope: ConnectionScope = "workspace"
 ) {
   return (
     await requestProviderResource(
-      `${DEFAULTS_KEY}/${provider}`,
+      scopedApiPath(`${DEFAULTS_KEY}/${provider}`, scope),
       modelProviderAccountDefaultResponseSchema,
       { method: "PUT", body: { providerAccountId } }
     )
@@ -275,10 +306,14 @@ export async function setProviderAccountDefault(
 }
 
 /** Sets the provider's default API key, used whenever a session needs a key. */
-export async function setProviderDefaultApiKey(provider: ModelProviderId, keyId: string) {
+export async function setProviderDefaultApiKey(
+  provider: ModelProviderId,
+  keyId: string,
+  scope: ConnectionScope = "workspace"
+) {
   return (
     await requestProviderResource(
-      `${DEFAULTS_KEY}/${provider}/api-key`,
+      scopedApiPath(`${DEFAULTS_KEY}/${provider}/api-key`, scope),
       modelProviderAccountDefaultResponseSchema,
       { method: "PUT", body: { keyId } }
     )

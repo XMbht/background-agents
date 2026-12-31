@@ -36,6 +36,8 @@ import {
   useModelProviders,
   verifyProviderApiKey,
 } from "@/hooks/use-model-providers";
+import { useConnectionScope } from "@/hooks/use-connection-scope";
+import { useModelProviderSettings } from "@/hooks/use-model-provider-settings";
 import { ProviderApiKeyDialog } from "@/components/settings/provider-api-key-dialog";
 import {
   ProviderConfigureDialog,
@@ -54,6 +56,7 @@ import {
 import { getHarnessesForProviderAuth, getHarnessLabel } from "@open-inspect/shared/harnesses";
 import { formatRelativeTime } from "@/lib/time";
 import { Button } from "@/components/ui/button";
+import { UserProvidersPolicy } from "@/components/settings/user-providers-policy";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -351,13 +354,22 @@ function LegacyReconnectForm({
 }
 
 /**
- * Displays provider accounts while restricting connection and account-management actions by permission.
+ * Displays the provider connections of the surrounding `ConnectionScopeContext`, the workspace's or
+ * the user's own, restricting connection and account-management actions by what may be done there.
  */
 export function ProviderAccountsSettings() {
+  const scope = useConnectionScope();
+  const personal = scope === "personal";
   const { hasPermission } = useCurrentUserAuthorization();
-  const canManage = hasPermission("provider_accounts.manage");
+  const { userProvidersEnabled, loading: settingsLoading } = useModelProviderSettings();
+  // The user's own connections can always be removed, but added and changed only while the
+  // workspace allows them.
+  const canManage = personal
+    ? userProvidersEnabled === true
+    : hasPermission("provider_accounts.manage");
+  const canRemove = personal || canManage;
   // Matches the Migrations page's visibility in the settings registry.
-  const canMigrate = canManage && hasPermission("global_secrets.manage");
+  const canMigrate = !personal && canManage && hasPermission("global_secrets.manage");
   const { providers, accounts, defaults, loading, error, refresh } = useProviderAccounts();
   const {
     providers: statuses,
@@ -442,7 +454,7 @@ export function ProviderAccountsSettings() {
                   saving={saving}
                   onRename={(displayName) =>
                     void run(
-                      () => renameProviderAccount(account.id, displayName),
+                      () => renameProviderAccount(account.id, displayName, scope),
                       "Account renamed"
                     )
                   }
@@ -477,9 +489,9 @@ export function ProviderAccountsSettings() {
               </p>
             </div>
           </div>
-          {canManage && (
+          {canRemove && (
             <div className="flex shrink-0 items-center gap-1.5">
-              {account.status === "reconnect_required" && (
+              {canManage && account.status === "reconnect_required" && (
                 <Button
                   size="xs"
                   disabled={saving}
@@ -490,13 +502,13 @@ export function ProviderAccountsSettings() {
                   {reconnectLabel}
                 </Button>
               )}
-              {account.status === "disabled" && (
+              {canManage && account.status === "disabled" && (
                 <Button
                   size="xs"
                   disabled={saving}
                   onClick={() =>
                     void run(
-                      () => runProviderAccountAction(account.id, "enable"),
+                      () => runProviderAccountAction(account.id, "enable", scope),
                       "Account enabled"
                     )
                   }
@@ -517,7 +529,7 @@ export function ProviderAccountsSettings() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {account.status !== "reconnect_required" && (
+                  {canManage && account.status !== "reconnect_required" && (
                     <DropdownMenuItem
                       disabled={saving}
                       onSelect={() =>
@@ -527,12 +539,12 @@ export function ProviderAccountsSettings() {
                       {reconnectLabel}
                     </DropdownMenuItem>
                   )}
-                  {supportsVerify(account.provider) && (
+                  {canManage && supportsVerify(account.provider) && (
                     <DropdownMenuItem
                       disabled={saving || account.status !== "active"}
                       onSelect={() =>
                         void run(
-                          () => runProviderAccountAction(account.id, "verify"),
+                          () => runProviderAccountAction(account.id, "verify", scope),
                           "Account verified"
                         )
                       }
@@ -540,12 +552,12 @@ export function ProviderAccountsSettings() {
                       Verify
                     </DropdownMenuItem>
                   )}
-                  {account.status === "active" && !isDefault && (
+                  {canManage && account.status === "active" && !isDefault && (
                     <DropdownMenuItem
                       disabled={saving}
                       onSelect={() =>
                         void run(
-                          () => setProviderAccountDefault(account.provider, account.id),
+                          () => setProviderAccountDefault(account.provider, account.id, scope),
                           "Default updated"
                         )
                       }
@@ -565,8 +577,8 @@ export function ProviderAccountsSettings() {
                       Copy account ID
                     </DropdownMenuItem>
                   )}
-                  <DropdownMenuSeparator />
-                  {account.status === "active" && (
+                  {canManage && <DropdownMenuSeparator />}
+                  {canManage && account.status === "active" && (
                     <DropdownMenuItem
                       disabled={saving}
                       onSelect={() => beginConfirmation({ account, action: "disable" })}
@@ -608,7 +620,7 @@ export function ProviderAccountsSettings() {
     operationInFlightRef.current = true;
     setSaving(true);
     try {
-      const result = await verifyProviderApiKey(id, { keyId });
+      const result = await verifyProviderApiKey(id, { keyId }, scope);
       if (result.ok) toast.success(`${label} verified`);
       else toast.error(`${label} verification failed: ${result.error}`);
     } catch (caught) {
@@ -654,7 +666,7 @@ export function ProviderAccountsSettings() {
                 </p>
               </div>
             </div>
-            {canManage && (
+            {canRemove && (
               <Button
                 size="xs"
                 variant="destructive"
@@ -685,7 +697,7 @@ export function ProviderAccountsSettings() {
                   saving={saving}
                   onRename={(displayName) =>
                     void run(
-                      () => renameProviderApiKey(status.id, key.id, displayName),
+                      () => renameProviderApiKey(status.id, key.id, displayName, scope),
                       `${Credential} renamed`
                     )
                   }
@@ -723,22 +735,25 @@ export function ProviderAccountsSettings() {
               </div>
             </div>
           </div>
-          {canManage && (
+          {canRemove && (
             <div className="flex items-center gap-1.5">
-              {!isDefault && (
+              {canManage && !isDefault && (
                 <Button
                   size="xs"
                   variant="subtle"
                   disabled={saving}
                   aria-label={`Make ${label} default`}
                   onClick={() =>
-                    void run(() => setProviderAccountDefault(status.id, key.id), "Default updated")
+                    void run(
+                      () => setProviderAccountDefault(status.id, key.id, scope),
+                      "Default updated"
+                    )
                   }
                 >
                   Make default
                 </Button>
               )}
-              {!key.isDefault && !defaultIsKey && (
+              {canManage && !key.isDefault && !defaultIsKey && (
                 <Button
                   size="xs"
                   variant="subtle"
@@ -746,7 +761,7 @@ export function ProviderAccountsSettings() {
                   aria-label={`Make ${label} the default ${credential}`}
                   onClick={() =>
                     void run(
-                      () => setProviderDefaultApiKey(status.id, key.id),
+                      () => setProviderDefaultApiKey(status.id, key.id, scope),
                       `Default ${credential} updated`
                     )
                   }
@@ -754,24 +769,28 @@ export function ProviderAccountsSettings() {
                   Make default {credential}
                 </Button>
               )}
-              <Button
-                size="xs"
-                variant="subtle"
-                disabled={saving}
-                aria-label={`Edit ${label}`}
-                onClick={() => setApiKeyDialog({ provider: status.id, keyId: key.id })}
-              >
-                Edit
-              </Button>
-              <Button
-                size="xs"
-                variant="subtle"
-                disabled={saving}
-                aria-label={`Verify ${label}`}
-                onClick={() => void verifyStoredApiKey(status.id, key.id, label)}
-              >
-                Verify
-              </Button>
+              {canManage && (
+                <>
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    disabled={saving}
+                    aria-label={`Edit ${label}`}
+                    onClick={() => setApiKeyDialog({ provider: status.id, keyId: key.id })}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    disabled={saving}
+                    aria-label={`Verify ${label}`}
+                    onClick={() => void verifyStoredApiKey(status.id, key.id, label)}
+                  >
+                    Verify
+                  </Button>
+                </>
+              )}
               <Button
                 size="xs"
                 variant="destructive"
@@ -858,9 +877,13 @@ export function ProviderAccountsSettings() {
           <div className="divide-y divide-border-muted">
             {providerAccounts.map((account) => renderAccount(account))}
             {apiKeyRows}
-            <p className="px-4 py-2 text-xs text-muted-foreground">
-              The default connection is used by new sessions, automations and integrations.
-            </p>
+            {(canManage || !personal) && (
+              <p className="px-4 py-2 text-xs text-muted-foreground">
+                {personal
+                  ? "Your default connection is used by your new sessions and automations, ahead of the workspace's."
+                  : "The default connection is used by new sessions, automations and integrations."}
+              </p>
+            )}
           </div>
         )}
         {showActions && (
@@ -911,7 +934,7 @@ export function ProviderAccountsSettings() {
     );
   }
 
-  if (loading || statusesLoading) {
+  if (loading || statusesLoading || (personal && settingsLoading)) {
     return <p className="text-sm text-muted-foreground">Loading model providers...</p>;
   }
   if (error || statusesError) {
@@ -928,12 +951,33 @@ export function ProviderAccountsSettings() {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-semibold text-foreground">Model Providers</h2>
+        <h2 className="text-lg font-semibold text-foreground">
+          {personal ? "My providers" : "Model Providers"}
+        </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Connect each provider by subscription or API key. Connections are installation-wide and
-          credential values are write-only.
+          {personal
+            ? "Connect your own subscriptions and API keys. Sessions you create use them ahead of the workspace's connections, including when you start one from Slack, GitHub or Linear."
+            : "Connect each provider by subscription or API key. Connections are installation-wide and credential values are write-only."}
         </p>
+        {personal && (
+          <p className="mt-2 text-sm text-muted-foreground">
+            Anyone who can send prompts in your sessions runs on your connections, and your API keys
+            are readable inside the session sandbox.
+          </p>
+        )}
       </div>
+
+      {personal && userProvidersEnabled === false && (
+        <p
+          role="note"
+          className="rounded-md border border-warning/40 bg-warning-muted px-4 py-3 text-sm text-foreground"
+        >
+          Your workspace has turned off personal model providers. Your sessions use the
+          workspace&apos;s connections. You can still remove your own.
+        </p>
+      )}
+
+      {!personal && <UserProvidersPolicy />}
 
       {canMigrate && statuses.length > 0 && !statuses.some(isProviderConnected) && (
         <p
@@ -955,7 +999,12 @@ export function ProviderAccountsSettings() {
           No model providers are available.
         </div>
       ) : (
-        <div className="space-y-4">{statuses.map((status) => renderProviderCard(status))}</div>
+        <div className="space-y-4">
+          {statuses
+            // With nothing to add, only providers with something to remove are worth a card.
+            .filter((status) => canManage || !personal || isProviderConnected(status))
+            .map((status) => renderProviderCard(status))}
+        </div>
       )}
 
       {canManage && connection?.kind === "device" && (
@@ -994,15 +1043,19 @@ export function ProviderAccountsSettings() {
             void run(
               () =>
                 submission.operation === "create"
-                  ? connectProviderAccount({
-                      provider: "anthropic",
-                      displayName: submission.displayName,
-                      setupToken: submission.setupToken,
-                    })
-                  : reconnectProviderAccount(submission.providerAccountId, {
-                      provider: "anthropic",
-                      setupToken: submission.setupToken,
-                    }),
+                  ? connectProviderAccount(
+                      {
+                        provider: "anthropic",
+                        displayName: submission.displayName,
+                        setupToken: submission.setupToken,
+                      },
+                      scope
+                    )
+                  : reconnectProviderAccount(
+                      submission.providerAccountId,
+                      { provider: "anthropic", setupToken: submission.setupToken },
+                      scope
+                    ),
               submission.operation === "create"
                 ? connectionToastMessage("anthropic", false, "create")
                 : "Account reconnected"
@@ -1033,10 +1086,11 @@ export function ProviderAccountsSettings() {
           onSave={(refreshToken) =>
             void run(
               () =>
-                reconnectProviderAccount(connection.account.id, {
-                  provider: "xai",
-                  refreshToken,
-                }),
+                reconnectProviderAccount(
+                  connection.account.id,
+                  { provider: "xai", refreshToken },
+                  scope
+                ),
               "Account reconnected"
             )
           }
@@ -1044,7 +1098,7 @@ export function ProviderAccountsSettings() {
         />
       )}
 
-      <AlertDialog open={canManage && !!confirm} onOpenChange={(open) => !open && setConfirm(null)}>
+      <AlertDialog open={canRemove && !!confirm} onOpenChange={(open) => !open && setConfirm(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -1056,7 +1110,9 @@ export function ProviderAccountsSettings() {
                 : confirm && isKeylessSubscriptionProvider(confirm.account.provider)
                   ? ""
                   : "Running sessions may retain issued access until it expires."}{" "}
-              Defaults and pinned automations can cause a conflict and must be updated first.
+              {personal
+                ? "A default account must be replaced as the default first."
+                : "Defaults and pinned automations can cause a conflict and must be updated first."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1069,8 +1125,8 @@ export function ProviderAccountsSettings() {
                   void run(
                     () =>
                       confirm.action === "archive"
-                        ? archiveProviderAccount(confirm.account.id)
-                        : runProviderAccountAction(confirm.account.id, "disable"),
+                        ? archiveProviderAccount(confirm.account.id, scope)
+                        : runProviderAccountAction(confirm.account.id, "disable", scope),
                     confirm.action === "archive" ? "Account archived" : "Account disabled"
                   );
               }}
@@ -1099,7 +1155,7 @@ export function ProviderAccountsSettings() {
         )}
 
       <AlertDialog
-        open={canManage && removeApiKey !== null}
+        open={canRemove && removeApiKey !== null}
         onOpenChange={(open) => !open && setRemoveApiKey(null)}
       >
         <AlertDialogContent>
@@ -1125,7 +1181,7 @@ export function ProviderAccountsSettings() {
                 if (target)
                   void run(
                     async () => {
-                      await removeProviderApiKey(target.provider, target.key.id);
+                      await removeProviderApiKey(target.provider, target.key.id, scope);
                       setRemoveApiKey(null);
                     },
                     `${capitalized(removeApiKey ? apiKeyCredentialName(removeApiKey.provider) : "credential")} removed`

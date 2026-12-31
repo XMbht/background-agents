@@ -9,9 +9,11 @@ import {
   type ModelProviderConnectionStatus,
   type ModelProviderId,
 } from "@open-inspect/shared/model-providers";
+import { useConnectionScope } from "@/hooks/use-connection-scope";
 import { useCurrentUserAuthorization } from "@/hooks/use-current-user-authorization";
 import { MODEL_PREFERENCES_KEY } from "@/hooks/use-enabled-models";
 import { browserApiFetch, type BrowserApiPath } from "@/lib/browser-api-fetch";
+import { scopedApiPath, type ConnectionScope } from "@/lib/connection-scope";
 
 const MODEL_PROVIDERS_KEY = "/api/model-providers";
 
@@ -80,11 +82,19 @@ const createResponseSchema = z.object({
   keyId: z.string().min(1),
 });
 
-/** Connection status of every provider the server exposes, in server order. */
-export function useModelProviders() {
+/**
+ * Connection status of every provider the server exposes, in server order, for one scope: the
+ * surrounding `ConnectionScopeContext`, unless `options.scope` names it.
+ */
+export function useModelProviders(options: { scope?: ConnectionScope; enabled?: boolean } = {}) {
+  const contextScope = useConnectionScope();
+  const scope = options.scope ?? contextScope;
   const { hasPermission } = useCurrentUserAuthorization();
-  const canRead = hasPermission("provider_accounts.read");
-  const result = useSWR(canRead ? MODEL_PROVIDERS_KEY : null, async (path: BrowserApiPath) => {
+  // Everyone may read their own connections.
+  const canRead =
+    (options.enabled ?? true) && (scope === "personal" || hasPermission("provider_accounts.read"));
+  const key = canRead ? scopedApiPath(MODEL_PROVIDERS_KEY, scope) : null;
+  const result = useSWR(key, async (path: BrowserApiPath) => {
     return (await requestJson(path, modelProvidersResponseSchema)).providers;
   });
   const { mutate: mutateStatuses } = result;
@@ -107,9 +117,10 @@ export function useModelProviders() {
 export async function addProviderApiKey(
   provider: ModelProviderId,
   fields: ApiKeyFields,
-  displayName?: string
+  displayName?: string,
+  scope: ConnectionScope = "workspace"
 ) {
-  return requestJson(apiKeysPath(provider), createResponseSchema, {
+  return requestJson(scopedApiPath(apiKeysPath(provider), scope), createResponseSchema, {
     method: "POST",
     body: displayName === undefined ? { fields } : { fields, displayName },
   });
@@ -119,10 +130,11 @@ export async function addProviderApiKey(
 export async function updateProviderApiKey(
   provider: ModelProviderId,
   keyId: string,
-  fields: ApiKeyFields
+  fields: ApiKeyFields,
+  scope: ConnectionScope = "workspace"
 ) {
   return (
-    await requestJson(apiKeyPath(provider, keyId), providerResponseSchema, {
+    await requestJson(scopedApiPath(apiKeyPath(provider, keyId), scope), providerResponseSchema, {
       method: "PATCH",
       body: { fields },
     })
@@ -133,10 +145,11 @@ export async function updateProviderApiKey(
 export async function renameProviderApiKey(
   provider: ModelProviderId,
   keyId: string,
-  displayName: string
+  displayName: string,
+  scope: ConnectionScope = "workspace"
 ) {
   return (
-    await requestJson(apiKeyPath(provider, keyId), providerResponseSchema, {
+    await requestJson(scopedApiPath(apiKeyPath(provider, keyId), scope), providerResponseSchema, {
       method: "PATCH",
       body: { displayName },
     })
@@ -145,9 +158,12 @@ export async function renameProviderApiKey(
 
 export async function removeProviderApiKey(
   provider: ModelProviderId,
-  keyId: string
+  keyId: string,
+  scope: ConnectionScope = "workspace"
 ): Promise<void> {
-  const response = await request(apiKeyPath(provider, keyId), { method: "DELETE" });
+  const response = await request(scopedApiPath(apiKeyPath(provider, keyId), scope), {
+    method: "DELETE",
+  });
   if (response.status !== 204) throw new Error("Invalid model provider response");
 }
 
@@ -157,13 +173,14 @@ export async function removeProviderApiKey(
  */
 export async function verifyProviderApiKey(
   provider: ModelProviderId,
-  options: { keyId?: string; fields?: ApiKeyFields }
+  options: { keyId?: string; fields?: ApiKeyFields },
+  scope: ConnectionScope = "workspace"
 ): Promise<ApiKeyVerification> {
   const path =
     options.keyId === undefined
       ? apiKeysPath(provider, "/verify")
       : apiKeyPath(provider, options.keyId, "/verify");
-  return requestJson(path, verifyResponseSchema, {
+  return requestJson(scopedApiPath(path, scope), verifyResponseSchema, {
     method: "POST",
     body: options.fields ? { fields: options.fields } : {},
   });
