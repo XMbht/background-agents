@@ -6,7 +6,7 @@ import {
   MAX_AUTOMATION_INSTRUCTIONS_LENGTH,
 } from "@open-inspect/shared/types/automations";
 import { Textarea } from "@/components/ui/textarea";
-import { FieldDescription } from "./automation-form-field";
+import { FieldDescription } from "@/components/ui/field";
 
 const INSTRUCTIONS_WARNING_THRESHOLD = Math.floor(MAX_AUTOMATION_INSTRUCTIONS_LENGTH * 0.9);
 

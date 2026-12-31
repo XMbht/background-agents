@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { Combobox } from "@/components/ui/combobox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { BoxIcon, BranchIcon, ChevronDownIcon, RepoIcon } from "@/components/ui/icons";
-import { FieldDescription } from "./automation-form-field";
+import { FieldDescription } from "@/components/ui/field";
 import { AutomationTargetPickerMenu } from "./automation-target-picker-menu";
 import type { UseAutomationTargetsResult } from "./use-automation-targets";
 

@@ -37,7 +37,7 @@ import {
 import { ConditionBuilder } from "./condition-builder";
 import { conditionLabel } from "./condition-labels";
 import { CronPicker } from "./cron-picker";
-import { FieldDescription } from "./automation-form-field";
+import { FieldDescription, FieldRow } from "@/components/ui/field";
 import {
   AUTOMATIC_TRIGGER_OPTIONS,
   ON_DEMAND_TRIGGER,
@@ -238,13 +238,7 @@ export function AutomationTriggerConfigurationFields({
     <>
       {isSchedule && (
         <>
-          <div>
-            <label
-              htmlFor="automation-schedule-mode"
-              className="block text-sm font-medium text-foreground mb-1.5"
-            >
-              Schedule
-            </label>
+          <FieldRow label="Schedule" htmlFor="automation-schedule-mode">
             <Select
               value={value.scheduleMode}
               disabled={mode === "edit"}
@@ -258,7 +252,7 @@ export function AutomationTriggerConfigurationFields({
                 <SelectItem value="once">Run once</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </FieldRow>
           {value.scheduleMode === "once" ? (
             <div>
               <label
@@ -294,14 +288,17 @@ export function AutomationTriggerConfigurationFields({
                   (minute, hour, day of month, month, day of week).
                 </FieldDescription>
               </fieldset>
-              <div>
-                <label
-                  id="automation-timezone-label"
-                  htmlFor="automation-timezone"
-                  className="block text-sm font-medium text-foreground mb-1.5"
-                >
-                  Timezone
-                </label>
+              <FieldRow
+                label="Timezone"
+                labelId="automation-timezone-label"
+                htmlFor="automation-timezone"
+                description={
+                  <>
+                    The schedule is evaluated in this time zone (for example, &quot;9:00&quot; is
+                    9:00 local time here).
+                  </>
+                }
+              >
                 <Combobox
                   id="automation-timezone"
                   labelId="automation-timezone-label"
@@ -323,18 +320,12 @@ export function AutomationTriggerConfigurationFields({
                   </span>
                   <ChevronDownIcon className="w-3 h-3 text-muted-foreground" />
                 </Combobox>
-                <FieldDescription>
-                  The schedule is evaluated in this time zone (for example, &quot;9:00&quot; is 9:00
-                  local time here).
-                </FieldDescription>
-              </div>
-              <div>
-                <label
-                  htmlFor="automation-max-concurrent-runs"
-                  className="block text-sm font-medium text-foreground mb-1.5"
-                >
-                  Concurrent runs
-                </label>
+              </FieldRow>
+              <FieldRow
+                label="Concurrent runs"
+                htmlFor="automation-max-concurrent-runs"
+                description="How many scheduled or manual runs of this automation may be in progress at once. At the limit, a scheduled run is skipped and Trigger Now is refused. Lowering it does not stop runs already in progress."
+              >
                 <Select
                   value={String(value.maxConcurrentRuns)}
                   onValueChange={(maxConcurrentRuns) =>
@@ -352,21 +343,14 @@ export function AutomationTriggerConfigurationFields({
                     ))}
                   </SelectContent>
                 </Select>
-                <FieldDescription>
-                  How many scheduled or manual runs of this automation may be in progress at once.
-                  At the limit, a scheduled run is skipped and Trigger Now is refused. Lowering it
-                  does not stop runs already in progress.
-                </FieldDescription>
-              </div>
+              </FieldRow>
             </>
           )}
-          <div>
-            <label
-              htmlFor="automation-max-retries"
-              className="block text-sm font-medium text-foreground mb-1.5"
-            >
-              Retries
-            </label>
+          <FieldRow
+            label="Retries"
+            htmlFor="automation-max-retries"
+            description="When a scheduled run fails to start, try again after a short wait that doubles each time. Manual runs, and runs that fail after they start, are not retried."
+          >
             <Select
               value={String(value.maxRetries)}
               onValueChange={(maxRetries) => update({ maxRetries: Number(maxRetries) })}
@@ -382,11 +366,7 @@ export function AutomationTriggerConfigurationFields({
                 ))}
               </SelectContent>
             </Select>
-            <FieldDescription>
-              When a scheduled run fails to start, try again after a short wait that doubles each
-              time. Manual runs, and runs that fail after they start, are not retried.
-            </FieldDescription>
-          </div>
+          </FieldRow>
         </>
       )}
 
