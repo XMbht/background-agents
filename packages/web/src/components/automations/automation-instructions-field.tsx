@@ -68,11 +68,11 @@ export function AutomationInstructionsField({
             <span id="instructions-hint">
               {eventDriven ? (
                 <>
-                  A summary of the triggering event is added after the prompt. Put{" "}
+                  Event details follow the prompt, unless you place{" "}
                   <code className="rounded-sm bg-muted px-1 font-mono">
                     {AUTOMATION_CONTEXT_VARIABLE}
-                  </code>{" "}
-                  where you want it instead.
+                  </code>
+                  .
                 </>
               ) : (
                 <>
@@ -80,7 +80,7 @@ export function AutomationInstructionsField({
                   <code className="rounded-sm bg-muted px-1 font-mono">
                     {AUTOMATION_CONTEXT_VARIABLE}
                   </code>{" "}
-                  to place event details in the prompt; runs started without an event leave it out.
+                  to place event details in the prompt.
                 </>
               )}
             </span>

@@ -21,12 +21,15 @@ export function FieldRow({
   htmlFor,
   labelId,
   description,
+  messages,
   children,
 }: {
   label: React.ReactNode;
   htmlFor: string;
   labelId?: string;
   description?: React.ReactNode;
+  /** Errors and warnings, shown under the description. */
+  messages?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -42,6 +45,7 @@ export function FieldRow({
         <div className="min-w-0">
           <div className="@md:max-w-xs">{children}</div>
           {description && <FieldDescription>{description}</FieldDescription>}
+          {messages}
         </div>
       </div>
     </div>
