@@ -27,7 +27,7 @@ function readFlag(text: string): { name: FlagName; value: string; length: number
     }
 
     const spacePrefix = `!${name}`;
-    if (text === spacePrefix || text.startsWith(`${spacePrefix} `)) {
+    if (text === spacePrefix || (text.startsWith(spacePrefix) && /^\s/.test(text[spacePrefix.length]))) {
       const afterName = text.slice(spacePrefix.length);
       const whitespaceLength = afterName.match(/^\s*/)?.[0].length ?? 0;
       const value = afterName.slice(whitespaceLength).match(/^\S*/)?.[0] ?? "";
