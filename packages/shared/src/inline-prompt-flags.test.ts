@@ -46,6 +46,29 @@ describe("parseInlinePromptFlags", () => {
     });
   });
 
+  it("accepts tabs, newlines, CRLF, and non-breaking spaces as delimiters", () => {
+    expect(parseInlinePromptFlags("!model\topenai/gpt-5.6-sol\tfix it")).toEqual({
+      ok: true,
+      text: "fix it",
+      options: { model: "openai/gpt-5.6-sol" },
+    });
+    expect(parseInlinePromptFlags("!model\nopenai/gpt-5.6-sol\n!reasoning\thigh\nfix it")).toEqual({
+      ok: true,
+      text: "fix it",
+      options: { model: "openai/gpt-5.6-sol", reasoningEffort: "high" },
+    });
+    expect(parseInlinePromptFlags("!model\r\nopenai/gpt-5.6-sol\r\nfix it")).toEqual({
+      ok: true,
+      text: "fix it",
+      options: { model: "openai/gpt-5.6-sol" },
+    });
+    expect(parseInlinePromptFlags("!model\u00a0openai/gpt-5.6-sol\u00a0fix it")).toEqual({
+      ok: true,
+      text: "fix it",
+      options: { model: "openai/gpt-5.6-sol" },
+    });
+  });
+
   it("rejects missing and duplicate values", () => {
     expect(parseInlinePromptFlags("!model")).toEqual({
       ok: false,
