@@ -128,7 +128,7 @@ export const SCHEDULED_JOBS: readonly ScheduledJob[] = [
       await new OrganizationMembershipSweep(
         async () => {
           const deployment = admissionPolicyConfigFromEnv(env);
-          const managed = (await new AdmissionPolicyStore(db).get()).rules;
+          const managed = (await new AdmissionPolicyStore(db).get()).value;
           return {
             rules: mergeAdmissionRules(deployment, managed),
             unsafeAllowAllUsers: deployment.unsafeAllowAllUsers,
