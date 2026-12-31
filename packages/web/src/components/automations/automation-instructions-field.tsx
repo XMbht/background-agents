@@ -76,11 +76,11 @@ export function AutomationInstructionsField({
                 </>
               ) : (
                 <>
-                  Use{" "}
+                  These runs have no event, so{" "}
                   <code className="rounded-sm bg-muted px-1 font-mono">
                     {AUTOMATION_CONTEXT_VARIABLE}
                   </code>{" "}
-                  to place event details in the prompt.
+                  is removed.
                 </>
               )}
             </span>
