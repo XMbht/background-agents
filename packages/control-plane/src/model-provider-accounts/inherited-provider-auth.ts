@@ -10,12 +10,18 @@ import type { SessionModelProviderAuthInput } from "./provider-auth-contracts";
 /**
  * A child session's provider auth: the parent's pins it may keep, and its own defaults in place of
  * the others. A child can belong to another user than its parent (the author of the spawning
- * prompt), who may not use the parent owner's personal connections.
+ * prompt), who may not use the parent owner's personal connections and has defaults of their own,
+ * also for providers the parent had no row for.
  */
 export async function inheritProviderAuth(
   db: SqlDatabase,
   parentAuth: SessionModelProviderAuthInput[],
-  child: { parentSessionId: string; userId: ConnectionOwner; harness: HarnessId }
+  child: {
+    parentSessionId: string;
+    parentUserId: ConnectionOwner;
+    userId: ConnectionOwner;
+    harness: HarnessId;
+  }
 ): Promise<SessionModelProviderAuthInput[]> {
   const accounts = new ModelProviderAccountStore(db);
   const usable = await Promise.all(
@@ -34,15 +40,18 @@ export async function inheritProviderAuth(
   const kept = parentAuth
     .filter((_auth, index) => usable[index])
     .map((auth) => ({ ...auth, inheritedFromSessionId: child.parentSessionId }));
-  const dropped = SUBSCRIPTION_PROVIDER_IDS.filter((provider) =>
-    parentAuth.some((auth, index) => auth.provider === provider && !usable[index])
+  const anotherUser = child.userId !== child.parentUserId;
+  const unresolved = SUBSCRIPTION_PROVIDER_IDS.filter(
+    (provider) =>
+      !kept.some((auth) => auth.provider === provider) &&
+      (anotherUser || parentAuth.some((auth) => auth.provider === provider))
   );
-  if (dropped.length === 0) return kept;
+  if (unresolved.length === 0) return kept;
   const defaults = await resolveSessionProviderAuth(db, {
     harness: child.harness,
     unattended: true,
     userId: child.userId,
-    providers: dropped,
+    providers: unresolved,
   });
   return [...kept, ...defaults];
 }

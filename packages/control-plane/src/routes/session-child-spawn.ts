@@ -260,6 +260,7 @@ export async function handleSpawnChild(
   try {
     providerAuth = await inheritProviderAuth(ctx.db, await sessionStore.getProviderAuth(parentId), {
       parentSessionId: parentId,
+      parentUserId: parentSession?.userId ?? null,
       userId: childOwnerUserId,
       harness,
     });

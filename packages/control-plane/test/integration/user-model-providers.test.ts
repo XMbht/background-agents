@@ -239,6 +239,7 @@ describe("personal model providers", () => {
     const inherit = (userId: string) =>
       inheritProviderAuth(db(), parentAuth, {
         parentSessionId: "parent",
+        parentUserId: ALICE.userId,
         userId,
         harness: "opencode",
       });
@@ -266,6 +267,7 @@ describe("personal model providers", () => {
     const inherit = () =>
       inheritProviderAuth(db(), parentAuth, {
         parentSessionId: "parent",
+        parentUserId: ALICE.userId,
         userId: BOB.userId,
         harness: "opencode",
       });
@@ -283,19 +285,50 @@ describe("personal model providers", () => {
     ]);
   });
 
+  it("resolve a child owner's defaults for providers the parent had no row for", async () => {
+    const bobId = "3".repeat(32);
+    await createDefaultAccount(bobId, BOB.userId);
+    const inherit = (userId: string) =>
+      inheritProviderAuth(db(), [], {
+        parentSessionId: "parent",
+        parentUserId: ALICE.userId,
+        userId,
+        harness: "opencode",
+      });
+
+    expect(await inherit(BOB.userId)).toEqual([
+      expect.objectContaining({ providerAccountId: bobId, selectionSource: "user_default" }),
+    ]);
+    // The parent owner's own child follows the parent.
+    await createDefaultAccount("2".repeat(32), ALICE.userId);
+    expect(await inherit(ALICE.userId)).toEqual([]);
+  });
+
   it.each([
     { sourceStatus: "active", targetStatus: "active", kept: "target" },
     { sourceStatus: "active", targetStatus: "reconnect_required", kept: "source" },
     { sourceStatus: "disabled", targetStatus: "active", kept: "target" },
+    // Only the merged-in user has a default: it moves to the kept account, unless that is disabled.
+    { sourceStatus: "active", targetStatus: "active", kept: "target", targetDefault: false },
+    {
+      sourceStatus: "reconnect_required",
+      targetStatus: "disabled",
+      kept: "target",
+      targetDefault: false,
+      defaultKept: false,
+    },
   ])(
-    "keep the $kept copy of one subscription in a merge ($sourceStatus into $targetStatus)",
-    async ({ sourceStatus, targetStatus, kept }) => {
+    "keep the $kept copy of one subscription in a merge ($sourceStatus into $targetStatus, target default: $targetDefault)",
+    async ({ sourceStatus, targetStatus, kept, targetDefault = true, defaultKept = true }) => {
       const source = "50bce000000000000000000000000000";
       await insertCanonicalUser({ id: source, email: "alice@corp.example", displayName: "Alice" });
       const ids = { source: "4".repeat(32), target: "5".repeat(32) };
       await createDefaultAccount(ids.source, source, "acct-shared");
       await createDefaultAccount(ids.target, BOB.userId, "acct-shared");
       const sessions = [await createdSessionId(BOB), await createdSessionId(BOB)];
+      if (!targetDefault) {
+        await new ProviderDefaultStore(db(), BOB.userId).remove("openai");
+      }
       await env.DB.prepare(
         "UPDATE session_model_provider_auth SET provider_account_id = ? WHERE session_id = ?"
       )
@@ -334,7 +367,7 @@ describe("personal model providers", () => {
         expect(await openAiAuth(sessionId)).toMatchObject({ providerAccountId: keptId });
       }
       const defaults = await new ProviderDefaultStore(db(), BOB.userId).list();
-      expect(defaults.map((entry) => entry.providerAccountId)).toEqual([keptId]);
+      expect(defaults.map((entry) => entry.providerAccountId)).toEqual(defaultKept ? [keptId] : []);
     }
   );
 

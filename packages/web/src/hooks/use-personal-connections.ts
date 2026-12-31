@@ -23,7 +23,7 @@ export function usePersonalConnections({ enabled }: { enabled: boolean }) {
     /** Whether it is known what the user can use: not while a read is pending or has failed. */
     connectionsKnown:
       userProvidersEnabled === false ||
-      (active && accounts.accountsKnown && providers.statusesKnown),
+      (active && accounts.accountsKnown && accounts.defaultsKnown && providers.statusesKnown),
     loading: enabled && (settingsLoading || (active && (accounts.loading || providers.loading))),
   };
 }

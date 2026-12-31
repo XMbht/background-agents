@@ -5,14 +5,17 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { browserApiFetch } from "@/lib/browser-api-fetch";
+import { useModelProviders } from "./use-model-providers";
 import { usePersonalConnections } from "./use-personal-connections";
+import { useProviderAccounts } from "./use-provider-accounts";
 
-const auth = vi.hoisted(() => ({ userId: "" }));
+const auth = vi.hoisted(() => ({ userId: "", error: undefined as Error | undefined }));
 
 vi.mock("@/hooks/use-current-user-authorization", () => ({
   useCurrentUserAuthorization: () => ({
-    authorization: { userId: auth.userId },
+    authorization: auth.userId ? { userId: auth.userId } : null,
     loading: false,
+    error: auth.error,
     hasPermission: () => false,
   }),
 }));
@@ -69,6 +72,7 @@ describe("usePersonalConnections", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     auth.userId = "user-a";
+    auth.error = undefined;
   });
 
   it("is loading until the workspace setting is known", async () => {
@@ -99,6 +103,23 @@ describe("usePersonalConnections", () => {
     await waitFor(() => expect(browserApiFetch).toHaveBeenCalledTimes(4));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.connectionsKnown).toBe(false);
+  });
+
+  it("reports a failed permissions lookup instead of an empty list", () => {
+    auth.userId = "";
+    auth.error = new Error("Authorization request failed (503)");
+
+    const { result } = renderHook(
+      () => ({
+        accounts: useProviderAccounts({ scope: "personal" }),
+        providers: useModelProviders({ scope: "personal" }),
+      }),
+      { wrapper: wrapper() }
+    );
+
+    expect(result.current.accounts.error).toBe(auth.error);
+    expect(result.current.providers.error).toBe(auth.error);
+    expect(browserApiFetch).not.toHaveBeenCalled();
   });
 
   it("never shows one user the connections cached for another", async () => {

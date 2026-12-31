@@ -32,7 +32,11 @@ export function useAuthConnections({
   const providerAccounts = useProviderAccounts();
   const { providers, loading: loadingProviders } = useModelProviders();
   const personal = usePersonalConnections({ enabled: includePersonal });
-  const { accounts, defaults, defaultsKnown, accountsKnown } = providerAccounts;
+  const { accounts, defaults, accountsKnown } = providerAccounts;
+  // While the user's own connections are unknown, so is which one is their default. No workspace
+  // connection is then taken for it, so choosing one pins it.
+  const defaultsKnown =
+    providerAccounts.defaultsKnown && (!includePersonal || personal.connectionsKnown);
   const workspaceConnections = useMemo(
     () =>
       listAuthConnections({

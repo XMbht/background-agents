@@ -1157,7 +1157,11 @@ export function ProviderAccountsSettings() {
                       if (confirmingDefault) {
                         await removeProviderAccountDefault(confirm.account.provider, scope);
                       }
-                      return archiveProviderAccount(confirm.account.id, scope);
+                      return archiveProviderAccount(confirm.account.id, scope).catch((cause) => {
+                        // The default may be cleared already, so it is read again.
+                        if (confirmingDefault) void refresh();
+                        throw cause;
+                      });
                     },
                     confirm.action === "archive" ? "Account archived" : "Account disabled"
                   );

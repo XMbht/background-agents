@@ -319,30 +319,42 @@ const RETIRED_ACCOUNT_IDS = `SELECT retired.id FROM ${DUPLICATE_PERSONAL_ACCOUNT
 const keptAccountId = (column: string) =>
   `(SELECT kept.id FROM ${DUPLICATE_PERSONAL_ACCOUNTS} AND retired.id = ${column})`;
 
-/** A loser's default the survivor's replaces, or one naming an account about to be archived. */
+/**
+ * A loser's default the survivor's replaces, or one whose account gives way to one that cannot be a
+ * default. A loser's default on an account that gives way to an active one is rebound instead.
+ */
 const DROPPED_PERSONAL_DEFAULT = `owner_user_id = ? AND (
     EXISTS (
       SELECT 1 FROM model_provider_account_defaults AS survivor_default
       WHERE survivor_default.owner_user_id = ?
         AND survivor_default.provider = model_provider_account_defaults.provider
     )
-    OR provider_account_id IN (${RETIRED_ACCOUNT_IDS})
+    OR provider_account_id IN (${RETIRED_ACCOUNT_IDS} AND kept.status <> 'active')
   )`;
+
+const droppedDefaultValues = (survivorId: string, loserId: string) => [
+  loserId,
+  survivorId,
+  ...duplicateValues(survivorId, loserId),
+];
 
 /** Moves whatever names a retired account to the one kept in its place. */
 function rebindRetiredAccount(options: {
   readonly key: UserMergeCountKey;
   readonly table: string;
-  /** Limits the rows to the survivor's own, by this column. */
-  readonly survivorColumn?: string;
+  /** Rows an earlier operation deletes, which a preview must not count. */
+  readonly dropped?: {
+    readonly sql: string;
+    readonly values: (survivorId: string, loserId: string) => string[];
+  };
 }): MergeOperation {
-  const { table, survivorColumn } = options;
+  const { table, dropped } = options;
   const rows = `provider_account_id IN (${RETIRED_ACCOUNT_IDS})${
-    survivorColumn ? ` AND ${survivorColumn} = ?` : ""
+    dropped ? ` AND NOT (${dropped.sql})` : ""
   }`;
   const rowValues = (survivorId: string, loserId: string) => [
     ...duplicateValues(survivorId, loserId),
-    ...(survivorColumn ? [survivorId] : []),
+    ...(dropped?.values(survivorId, loserId) ?? []),
   ];
   return {
     key: options.key,
@@ -378,19 +390,19 @@ const PERSONAL_PROVIDER_OPERATIONS: readonly MergeOperation[] = [
           `DELETE FROM model_provider_account_defaults
            WHERE ${DROPPED_PERSONAL_DEFAULT} AND ${gate.sql}`
         )
-        .bind(loserId, survivorId, ...duplicateValues(survivorId, loserId), ...gate.values),
+        .bind(...droppedDefaultValues(survivorId, loserId), ...gate.values),
     preview: (db, survivorId, loserId) =>
       db
         .prepare(
           `SELECT COUNT(*) AS count FROM model_provider_account_defaults
            WHERE ${DROPPED_PERSONAL_DEFAULT}`
         )
-        .bind(loserId, survivorId, ...duplicateValues(survivorId, loserId)),
+        .bind(...droppedDefaultValues(survivorId, loserId)),
   },
   rebindRetiredAccount({
     key: "personalProviderDefaultsRebound",
     table: "model_provider_account_defaults",
-    survivorColumn: "owner_user_id",
+    dropped: { sql: DROPPED_PERSONAL_DEFAULT, values: droppedDefaultValues },
   }),
   rebindRetiredAccount({
     key: "personalProviderSessionsRebound",

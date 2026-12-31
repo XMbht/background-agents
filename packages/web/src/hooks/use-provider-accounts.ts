@@ -102,6 +102,7 @@ export function useProviderAccounts(options: { scope?: ConnectionScope; enabled?
   const {
     authorization,
     loading: authorizationLoading,
+    error: authorizationError,
     hasPermission,
   } = useCurrentUserAuthorization();
   // Everyone may read their own connections.
@@ -141,7 +142,11 @@ export function useProviderAccounts(options: { scope?: ConnectionScope; enabled?
       (canRead && scope === "personal" && !!authorizationLoading) ||
       accounts.isLoading ||
       defaults.isLoading,
-    error: accounts.error ?? defaults.error,
+    // A personal read cannot start without knowing who is signed in.
+    error:
+      accounts.error ??
+      defaults.error ??
+      (canRead && scope === "personal" && !authorization ? authorizationError : undefined),
     refresh: async () => Promise.all([accounts.mutate(), defaults.mutate()]),
   };
 }

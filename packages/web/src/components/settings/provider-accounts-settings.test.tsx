@@ -367,6 +367,22 @@ describe("ProviderAccountsSettings", () => {
       }
     );
 
+    it("reread the defaults when archiving fails after the default was cleared", async () => {
+      defaultsResult = [defaultRow(account.id, null)];
+      archiveAccount.mockRejectedValue(new Error("Archive failed"));
+
+      renderPersonal();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "More actions for Team ChatGPT" }), {
+        button: 0,
+        ctrlKey: false,
+      });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Archive failed"));
+      expect(refresh).toHaveBeenCalled();
+    });
+
     it("say so, with a retry, when the workspace setting cannot be read", () => {
       userProvidersEnabled = undefined;
       settingsError = new Error("unavailable");

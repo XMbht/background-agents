@@ -92,6 +92,7 @@ export function useModelProviders(options: { scope?: ConnectionScope; enabled?: 
   const {
     authorization,
     loading: authorizationLoading,
+    error: authorizationError,
     hasPermission,
   } = useCurrentUserAuthorization();
   // Everyone may read their own connections.
@@ -116,7 +117,10 @@ export function useModelProviders(options: { scope?: ConnectionScope; enabled?: 
     /** False until the statuses have been read, or when they may not be. */
     statusesKnown: result.data !== undefined,
     loading: (canRead && scope === "personal" && !!authorizationLoading) || result.isLoading,
-    error: result.error,
+    // A personal read cannot start without knowing who is signed in.
+    error:
+      result.error ??
+      (canRead && scope === "personal" && !authorization ? authorizationError : undefined),
     refresh,
   };
 }
